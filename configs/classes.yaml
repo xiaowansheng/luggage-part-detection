@@ -14,10 +14,11 @@
 #     禁止整圈外接大框）；完整链体轨迹留待二期实例分割。
 version: suitcase-parts-classes-v2
 
-# 一期上线考核类别（设计文档 V1.3 第 2/11 节），由 first_batch: true 的条目组成：
-# suitcase_body / telescopic_handle / fixed_handle / wheel / luggage_tag / strap（核心 6 类）
+# 一期上线考核类别（V1.4 收窄口径），由 first_batch: true 的条目组成：
+# suitcase_body / telescopic_handle / fixed_handle / wheel / luggage_tag（核心 5 类）
+# strap 自 V1.4 起移出一期考核（first_batch: false），类别与标注规则保留。
 # 注意：首轮人工标注应把 12 类全部标完（避免二期翻旧图补标，返工成本更高），
-# first_batch 仅表示一期模型训练与考核口径，不是标注范围。
+# first_batch 仅表示一期模型训练与考核口径，不是标注范围；储备类别仍一并参与训练。
 
 classes:
   - id: 0
@@ -98,7 +99,8 @@ classes:
     group: 附属物品
     color: [102, 16, 242]
     stage: 1
-    first_batch: true
+    # V1.4 移出一期考核口径（此前 first_batch: true），储备类别，标注规则保留
+    first_batch: false
     note: 按单根走向分框（V1.3 5.3）：十字交叉绑带标 2 个细长框（每根一个），环绕绑带按可见单侧直线段分别标注；不把多条绑带或整圈环绕合并为一个大框。
   - id: 10
     name: sticker

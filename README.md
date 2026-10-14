@@ -5,9 +5,10 @@
 
 - 核心模型：YOLO 目标检测（ultralytics 训练，ONNX Runtime 部署）
 - 服务框架：Python + FastAPI
-- 类别体系（V1.3）：12 类（箱体结构 8 类 + 附属物品 4 类），首轮全量标注 12 类、
-  一期上线考核核心 6 类（`fixed_handle`、`zipper_pull` 等为 V1.3 合并/拆分后的
-  类别），定义见 `configs/classes.yaml`
+- 类别体系（V1.4）：12 类（箱体结构 8 类 + 附属物品 4 类），首轮全量标注 12 类、
+  一期上线考核核心 5 类（`suitcase_body`、`telescopic_handle`、`fixed_handle`、
+  `wheel`、`luggage_tag`；`strap` 等为储备类别，一并训练但不纳入一期考核），
+  定义见 `configs/classes.yaml`
 
 ## 目录结构
 

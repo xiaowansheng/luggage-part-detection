@@ -46,7 +46,10 @@ class TestBasicEndpoints:
         assert "fixed_handle" in names and "zipper_pull" in names and "zipper" in names
         assert "top_handle" not in names and "side_handle" not in names
         first_batch = [c for c in info["classes"] if c["first_batch"]]
-        assert len(first_batch) == 6  # 一期上线考核核心 6 类（V1.3 第 2/11 节）
+        # 一期上线考核核心 5 类（V1.4 收窄，strap 转储备）：断言名单本身而非数量
+        assert {c["name"] for c in first_batch} == {
+            "suitcase_body", "telescopic_handle", "fixed_handle", "wheel", "luggage_tag",
+        }
         # 两阶段职责分层（V1.3 4.4）
         stages = {c["name"]: c["stage"] for c in info["classes"]}
         assert stages["suitcase_body"] == 1 and stages["strap"] == 1

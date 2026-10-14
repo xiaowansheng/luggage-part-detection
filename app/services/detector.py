@@ -372,9 +372,7 @@ class MockDetector(BaseDetector):
             tx = jitter(0.66, 0.04)
             ty = jitter(0.42, 0.05)
             detections.append(box(tx, ty, tx + 0.06, ty + 0.09, "luggage_tag"))
-        if rng.random() < 0.4:
-            sx = jitter(0.45, 0.08)
-            detections.append(box(sx - 0.045, body_y1, sx + 0.045, body_y2, "strap"))
+        # strap 自 V1.4 移出一期考核口径，mock 输出同步收窄到核心 5 类
 
         elapsed = (time.perf_counter() - t0) * 1000.0
         return detections, round(max(elapsed, 0.05) + rng.random() * 1.5, 2)

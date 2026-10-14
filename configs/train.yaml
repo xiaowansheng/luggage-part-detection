@@ -56,10 +56,12 @@ eval:
   conf: 0.001
   iou: 0.7
   split: test
-  # 分类别指标目标（设计文档 6.2：试验目标，非验收承诺）
+  # 分类别指标目标（V1.4 口径收窄：一期考核核心 5 类，试验目标非验收承诺）
+  # 仅收窄名单、不动阈值：重点类别沿用 0.85 线，小目标沿用 0.75 线；
+  # fixed_handle 纳入一期考核但暂不单独设线（观测项），出线小目标类别不再设线
   targets:
     map50: 0.85
     key_classes: [suitcase_body, telescopic_handle, wheel]
     key_classes_min_ap50: 0.85
-    small_classes: [luggage_tag, zipper_pull, zipper, corner_guard]
+    small_classes: [luggage_tag]
     small_classes_min_ap50: 0.75
