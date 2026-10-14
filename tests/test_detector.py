@@ -28,7 +28,8 @@ def catalog():
 
 @pytest.fixture(scope="module")
 def settings():
-    return Settings(backend="mock")
+    # associate 显式关闭：断言 suitcase_id 占位语义，隔离本地 .env
+    return Settings(backend="mock", associate=False)
 
 
 @pytest.fixture(scope="module")

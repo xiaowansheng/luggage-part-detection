@@ -133,8 +133,8 @@ class TestDetectSingle:
         assert r.json()["code"] == 422
 
     def test_association_toggle(self, monkeypatch, sample_jpeg):
-        # 默认关闭：suitcase_id 全部为 0（第一版占位语义）
-        c1, _ = build_client(monkeypatch)
+        # 关闭：suitcase_id 全部为 0（第一版占位语义）；显式设 false，隔离本地 .env
+        c1, _ = build_client(monkeypatch, associate="false")
         with c1:
             r = c1.post("/api/v1/detect", files=[_upload_tuple("a.jpg", sample_jpeg)])
             dets = r.json()["data"]["detections"]
