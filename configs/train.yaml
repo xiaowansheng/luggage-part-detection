@@ -61,5 +61,5 @@ eval:
     map50: 0.85
     key_classes: [suitcase_body, telescopic_handle, wheel]
     key_classes_min_ap50: 0.85
-    small_classes: [luggage_tag, zipper, corner_guard]
+    small_classes: [luggage_tag, zipper_pull, zipper, corner_guard]
     small_classes_min_ap50: 0.75

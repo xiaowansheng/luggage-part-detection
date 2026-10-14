@@ -1,15 +1,31 @@
-"""推理服务接口（设计文档 7.1 核心接口）。"""
+"""推理服务接口（设计文档 7.1 核心接口，V1.3 传输方式约定）。
+
+- 单图接口 ``POST /api/v1/detect``：支持二进制文件流（multipart/form-data）
+  或 Base64（application/json）两种上传方式；
+- 批量接口 ``POST /api/v1/detect/batch``：仅接收图片的对象存储 URL / 内网
+  共享路径列表（JSON），不接收文件直传（V1.3 7.1：避免 100 张 × 20 MB
+  直传打崩网关与内存）；请求体大小受应用层兜底限制（默认 50 MB）。
+
+由于单图/批量接口需要按 Content-Type 手动分发与前置校验请求体大小，
+requestBody 采用 openapi_extra 描述（Swagger 文档仍可用）。
+"""
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import time
 
-from fastapi import APIRouter, File, Query, Request, UploadFile
+from fastapi import APIRouter, Query, Request
+from pydantic import ValidationError
+from starlette.datastructures import UploadFile
 
 from app import errors
 from app.schemas.detection import (
     BatchJobData,
     BatchSubmitData,
+    BatchSubmitRequest,
+    DetectBase64Request,
     DetectData,
     HealthData,
     ModelInfoData,
@@ -20,6 +36,58 @@ from app.services.batch import BatchJobManager, check_batch_limit
 router = APIRouter(prefix="/api/v1")
 
 _STARTED_AT = time.time()
+
+_DETECT_REQUEST_BODY = {
+    "required": True,
+    "content": {
+        "multipart/form-data": {
+            "schema": {
+                "type": "object",
+                "properties": {"file": {"type": "string", "format": "binary"}},
+                "required": ["file"],
+            }
+        },
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "image_base64": {
+                        "type": "string",
+                        "description": "图片内容的 base64 编码（不含 data: 前缀）",
+                    },
+                    "filename": {
+                        "type": "string",
+                        "description": "可选文件名，仅用于日志与错误提示",
+                    },
+                },
+                "required": ["image_base64"],
+            }
+        },
+    },
+}
+
+_BATCH_REQUEST_BODY = {
+    "required": True,
+    "content": {
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "images": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "图片引用列表（单次 ≤ 100 张）：对象存储 URL（http/https）"
+                            "或 SUITCASE_BATCH_LOCAL_DIR 白名单内的内网共享路径；"
+                            "不接收文件直传"
+                        ),
+                    }
+                },
+                "required": ["images"],
+            }
+        }
+    },
+}
 
 
 def _get_detector(request: Request):
@@ -42,18 +110,49 @@ async def _read_upload(file: UploadFile, settings) -> bytes:
     return data
 
 
+async def _read_image_body(request: Request, settings) -> bytes:
+    """按 Content-Type 分发读取单图：multipart 文件流或 JSON Base64（V1.3 7.1）。"""
+    content_type = request.headers.get("content-type", "")
+    if content_type.startswith("application/json"):
+        body = await request.body()
+        try:
+            payload = DetectBase64Request.model_validate_json(body)
+            image_bytes = base64.b64decode(payload.image_base64, validate=True)
+        except ValidationError as exc:
+            raise errors.invalid_request(f"请求体校验失败: {exc.errors()[:3]}") from exc
+        except (binascii.Error, ValueError) as exc:
+            raise errors.decode_failed(f"image_base64 不是合法的 base64: {exc}") from exc
+        if not image_bytes:
+            raise errors.bad_request("image_base64 解码后为空")
+        if len(image_bytes) > settings.max_upload_bytes:
+            raise errors.file_too_large(
+                f"图片 {payload.filename or 'base64'} 大小 "
+                f"{len(image_bytes) / 1024 / 1024:.2f} MB "
+                f"超过上限 {settings.max_upload_mb:.1f} MB"
+            )
+        return image_bytes
+
+    form = await request.form()
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile):
+        raise errors.invalid_request(
+            "缺少必需的 file 字段（multipart/form-data）或 image_base64 字段（application/json）"
+        )
+    return await _read_upload(upload, settings)
+
+
 @router.post(
     "/detect",
-    summary="单图识别：上传一张图片，同步返回识别结果",
+    summary="单图识别：multipart 文件流或 JSON Base64 上传，同步返回识别结果",
+    openapi_extra={"requestBody": _DETECT_REQUEST_BODY},
 )
 async def detect(
     request: Request,
-    file: UploadFile = File(..., description="JPEG / PNG 图片"),
     visualize: bool = Query(False, description="是否返回检测标注图（base64 PNG）"),
 ):
     settings = request.app.state.settings
     detector = _get_detector(request)
-    image_bytes = await _read_upload(file, settings)
+    image_bytes = await _read_image_body(request, settings)
 
     # 推理为 CPU/GPU 密集型同步代码，放线程池避免阻塞事件循环；
     # 全局信号量限制同时推理的图片数（设计文档 V1.2 7.4）
@@ -72,26 +171,45 @@ async def detect(
 @router.post(
     "/detect/batch",
     status_code=202,
-    summary="批量识别：提交任务（单次 ≤ 100 张），异步处理，立即返回 job_id",
+    summary=(
+        "批量识别：提交图片 URL / 内网路径列表（单次 ≤ 100 张，不接收文件直传），"
+        "异步处理，立即返回 job_id"
+    ),
+    openapi_extra={"requestBody": _BATCH_REQUEST_BODY},
 )
-async def detect_batch(
-    request: Request,
-    files: list[UploadFile] = File(..., description="JPEG / PNG 图片列表"),
-):
+async def detect_batch(request: Request):
     settings = request.app.state.settings
-    check_batch_limit(len(files), settings)  # 读文件前先快速校验数量，避免无谓读盘
 
-    items: list[tuple[str, bytes]] = []
-    for f in files:
-        data = await _read_upload(f, settings)
-        items.append((f.filename or "unnamed", data))
+    # 请求体大小兜底校验（V1.3 7.2：网关为第一道防线，应用层再校验一次；
+    # 先看 Content-Length 快速拒绝，再按实际 body 长度兜底）
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > settings.batch_max_request_bytes:
+                raise errors.file_too_large(
+                    f"批量请求体超过上限 {settings.batch_max_request_mb:.0f} MB"
+                )
+        except ValueError:
+            pass  # 非法 Content-Length 交给实际 body 校验兜底
+    body = await request.body()
+    if len(body) > settings.batch_max_request_bytes:
+        raise errors.file_too_large(
+            f"批量请求体超过上限 {settings.batch_max_request_mb:.0f} MB"
+        )
+
+    try:
+        payload = BatchSubmitRequest.model_validate_json(body)
+    except ValidationError as exc:
+        raise errors.invalid_request(f"请求体校验失败: {exc.errors()[:3]}") from exc
+    refs = payload.images
+    check_batch_limit(len(refs), settings)  # 数量快速校验，避免无谓建任务
 
     manager = _get_batch_manager(request)
-    job_id = await manager.submit(items)
+    job_id = await manager.submit(refs)
     data = BatchSubmitData(
         job_id=job_id,
         status="PENDING",
-        accepted=len(items),
+        accepted=len(refs),
         poll_url=f"/api/v1/detect/batch/{job_id}",
     ).model_dump()
     return detector_service.ok(data)
@@ -99,7 +217,7 @@ async def detect_batch(
 
 @router.get(
     "/detect/batch/{job_id}",
-    summary="查询批量任务状态与结果",
+    summary="查询批量任务状态与结果（PARTIAL_SUCCESS 时 summary 含成功/失败计数与逐图错误码）",
 )
 def get_batch_job(request: Request, job_id: str):
     manager = _get_batch_manager(request)

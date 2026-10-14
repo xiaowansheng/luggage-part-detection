@@ -1,4 +1,4 @@
-"""检测后端单元测试：mock 确定性、NMS、ONNX 后处理链路、推理流水线。"""
+"""检测后端单元测试：mock 确定性、NMS、ONNX 后处理链路、推理流水线、两阶段检测。"""
 from __future__ import annotations
 
 import numpy as np
@@ -7,10 +7,15 @@ from PIL import Image
 
 from app.config import Settings
 from app.services.detector import (
+    BaseDetector,
     MockDetector,
+    RawDetection,
+    TwoStageDetector,
+    create_detector,
     multiclass_nms,
     nms_numpy,
     run_inference,
+    same_class_nms,
 )
 from app.utils.classes import load_class_catalog
 from tests.conftest import make_suitcase_image
@@ -180,3 +185,156 @@ class TestRunInference:
         assert data["request_id"] == "req-fixed-001"
         raw = base64.b64decode(data["visualization_base64"])
         assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+class _FakeDetector(BaseDetector):
+    """按图片尺寸返回预置检测结果的假内层检测器（两阶段测试用）。"""
+
+    backend = "fake"
+
+    def __init__(self, catalog, settings, func):
+        super().__init__(catalog, settings)
+        self._func = func  # image -> list[(class_name, conf, bbox)]
+
+    def detect(self, image: Image.Image):
+        import time as _time
+
+        t0 = _time.perf_counter()
+        out = []
+        for name, conf, bbox in self._func(image):
+            out.append(
+                RawDetection(
+                    class_id=self.catalog.by_name(name).id, confidence=conf, bbox=bbox
+                )
+            )
+        ms = (_time.perf_counter() - t0) * 1000.0
+        return out, max(ms, 0.1)
+
+
+class TestSameClassNms:
+    def test_suppress_same_class_only(self):
+        dets = [
+            RawDetection(3, 0.9, (0, 0, 100, 20)),
+            RawDetection(3, 0.8, (2, 0, 102, 20)),   # 同类高重叠 -> 抑制
+            RawDetection(1, 0.7, (2, 0, 102, 20)),   # 异类高重叠 -> 保留
+        ]
+        kept = same_class_nms(dets, 0.5)
+        assert sorted(d.class_id for d in kept) == [1, 3]
+
+    def test_keep_disjoint(self):
+        dets = [
+            RawDetection(3, 0.9, (0, 0, 10, 10)),
+            RawDetection(3, 0.8, (50, 50, 60, 60)),
+        ]
+        assert len(same_class_nms(dets, 0.5)) == 2
+
+
+class TestTwoStageDetector:
+    """两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦 + 坐标逆映射 + 跨裁剪去重）。"""
+
+    @pytest.fixture(scope="class")
+    def catalog_cls(self):
+        return load_class_catalog("configs/classes.yaml")
+
+    def _two_stage(self, catalog_cls, func, **kw):
+        settings = Settings(backend="mock", iou_threshold=0.5, **kw)
+        inner = _FakeDetector(catalog_cls, settings, func)
+        return TwoStageDetector(inner, catalog_cls, settings), inner
+
+    def test_stage_decoupling(self, catalog_cls):
+        """一阶段只输出大目标（stage 1），小目标被过滤；耗时为两阶段之和。"""
+
+        def func(image):
+            if image.size == (640, 480):  # 一阶段全图
+                return [
+                    ("suitcase_body", 0.95, (100, 100, 500, 400)),
+                    ("fixed_handle", 0.9, (280, 80, 360, 110)),
+                    ("wheel", 0.9, (120, 380, 160, 420)),      # stage 2：一阶段应过滤
+                    ("luggage_tag", 0.85, (450, 150, 480, 190)),  # stage 2：一阶段应过滤
+                ]
+            return []  # 二阶段裁剪图上无检出
+
+        detector, _ = self._two_stage(catalog_cls, func)
+        dets, ms = detector.detect(Image.new("RGB", (640, 480)))
+        names = [catalog_cls.names[d.class_id] for d in dets]
+        assert names == ["suitcase_body", "fixed_handle"]  # 仅 stage 1，按置信度降序
+        assert ms > 0
+
+    def test_crop_mapping_back_to_original(self, catalog_cls):
+        """二阶段小目标按裁剪偏移逆映射回原图坐标（含外扩与边界裁剪）。"""
+        # 主体框 (100,100,500,400)：bw=400, bh=300，外扩 0.15
+        #   cx1 = 100-60=40, cy1 = 100-45=55, cx2 = 500+60=560, cy2 = 400+45=445
+        # 裁剪框 (40,55,560,445)，size (520,390) != (640,480)
+        wheel_orig = (120, 380, 160, 420)
+
+        def func(image):
+            if image.size == (640, 480):
+                return [("suitcase_body", 0.95, (100, 100, 500, 400))]
+            # 裁剪图上的小目标（相对坐标），逆映射后应回到 wheel_orig
+            return [("wheel", 0.9, (120 - 40, 380 - 55, 160 - 40, 420 - 55))]
+
+        detector, _ = self._two_stage(catalog_cls, func)
+        dets, _ = detector.detect(Image.new("RGB", (640, 480)))
+        by_name = {catalog_cls.names[d.class_id]: d for d in dets}
+        assert by_name["wheel"].bbox == pytest.approx(wheel_orig)
+
+    def test_cross_crop_dedup(self, catalog_cls):
+        """重叠裁剪区域重复检出同一小目标 -> 同类 NMS 去重后仅保留一个。"""
+        # body1 (100,100,400,400) -> crop1 (55,55,445,445) size (390,390)
+        # body2 (300,100,600,400) -> crop2 (255,55,640,445) size (385,390)（cx2 受图宽裁剪）
+        # 重叠区域内同一轮子目标原图坐标 (315,300,355,340)
+        target = (315, 300, 355, 340)
+
+        def func(image):
+            if image.size == (640, 480):
+                return [
+                    ("suitcase_body", 0.95, (100, 100, 400, 400)),
+                    ("suitcase_body", 0.9, (300, 100, 600, 400)),
+                ]
+            if image.size == (390, 390):  # crop1，偏移 (55,55)
+                return [("wheel", 0.9, (target[0] - 55, target[1] - 55,
+                                        target[2] - 55, target[3] - 55))]
+            if image.size == (385, 390):  # crop2，偏移 (255,55)
+                return [("wheel", 0.9, (target[0] - 255, target[1] - 55,
+                                        target[2] - 255, target[3] - 55))]
+            return []
+
+        detector, _ = self._two_stage(catalog_cls, func)
+        dets, _ = detector.detect(Image.new("RGB", (640, 480)))
+        wheels = [d for d in dets if catalog_cls.names[d.class_id] == "wheel"]
+        assert len(wheels) == 1  # 两个裁剪图各自检出后，逆映射为同一原图位置，同类 NMS 去重
+        assert wheels[0].bbox == pytest.approx(target)
+
+    def test_no_body_no_stage2(self, catalog_cls):
+        def func(image):
+            return [("wheel", 0.9, (10, 10, 30, 30))] if image.size == (640, 480) else []
+
+        detector, _ = self._two_stage(catalog_cls, func)
+        dets, _ = detector.detect(Image.new("RGB", (640, 480)))
+        assert dets == []  # 无主体框 -> 不进入二阶段；wheel 又被一阶段过滤
+
+    def test_create_detector_wraps_mock(self, catalog_cls, monkeypatch):
+        monkeypatch.setenv("SUITCASE_BACKEND", "mock")
+        monkeypatch.setenv("SUITCASE_TWO_STAGE", "true")
+        settings = Settings()
+        detector = create_detector(settings, catalog_cls)
+        assert isinstance(detector, TwoStageDetector)
+        assert detector.backend == "two-stage(mock)"
+        assert detector.model_version == "suitcase-parts-mock-v0"
+
+    def test_two_stage_mock_end_to_end(self, catalog_cls, monkeypatch):
+        """mock 内层 + 两阶段包装的完整推理流水线：坐标均在原图范围内。"""
+        monkeypatch.setenv("SUITCASE_BACKEND", "mock")
+        monkeypatch.setenv("SUITCASE_TWO_STAGE", "true")
+        settings = Settings()
+        detector = create_detector(settings, catalog_cls)
+        data = run_inference(detector, make_suitcase_image(640, 480))
+        assert data["detections"]
+        stage1 = {"suitcase_body", "telescopic_handle", "fixed_handle", "strap"}
+        for det in data["detections"]:
+            x1, y1, x2, y2 = det["bbox"]
+            assert 0 <= x1 < x2 <= 640 and 0 <= y1 < y2 <= 480
+            if det["class_name"] not in stage1:  # 二阶段输出必须落在某个裁剪区内
+                assert det["class_name"] in {"wheel", "zipper_pull", "zipper", "lock",
+                                             "corner_guard", "luggage_tag", "sticker",
+                                             "accessory_bag"}

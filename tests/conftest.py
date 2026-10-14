@@ -33,6 +33,27 @@ def make_suitcase_image(w: int = 640, h: int = 480, fmt: str = "JPEG") -> bytes:
     return buf.getvalue()
 
 
+def make_batch_images(root, n_good: int = 2, with_bad: bool = True) -> list[str]:
+    """在 root 目录写入批量测试图片，返回图片引用（绝对路径）列表。
+
+    with_bad 时额外写入一张内容损坏的 jpg（模拟逐图解码失败 -> PARTIAL_SUCCESS）。
+    """
+    from pathlib import Path
+
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    refs: list[str] = []
+    for i in range(n_good):
+        p = root / f"img{i:03d}.jpg"
+        p.write_bytes(make_suitcase_image(320, 240))
+        refs.append(str(p))
+    if with_bad:
+        p = root / "bad.jpg"
+        p.write_bytes(b"\xff\xd8\xff\xe0 broken")
+        refs.append(str(p))
+    return refs
+
+
 @pytest.fixture
 def sample_jpeg() -> bytes:
     return make_suitcase_image()

@@ -42,12 +42,28 @@ class BatchSubmitData(BaseModel):
     poll_url: str = Field(description="轮询地址")
 
 
-# 任务状态机（设计文档 V1.2 7.4）：PENDING -> PROCESSING -> SUCCESS | FAILED
-BatchStatus = Literal["PENDING", "PROCESSING", "SUCCESS", "FAILED"]
+# 单图 Base64 上传请求体（设计文档 V1.3 7.1：单图接口支持二进制文件流或 Base64）
+class DetectBase64Request(BaseModel):
+    image_base64: str = Field(description="图片内容的 base64 编码（不含 data: 前缀）")
+    filename: Optional[str] = Field(
+        default=None, description="可选文件名，仅用于日志与错误提示"
+    )
+
+
+# 批量提交请求体（设计文档 V1.3 7.1：批量接口仅接收图片 URL / 内网路径列表）
+class BatchSubmitRequest(BaseModel):
+    images: list[str] = Field(
+        description="图片引用列表：对象存储 URL（http/https）或白名单内的内网共享路径"
+    )
+
+
+# 任务状态机（设计文档 V1.3 7.4）：
+# PENDING -> PROCESSING -> SUCCESS | PARTIAL_SUCCESS（部分图片失败） | FAILED（任务级失败）
+BatchStatus = Literal["PENDING", "PROCESSING", "SUCCESS", "PARTIAL_SUCCESS", "FAILED"]
 
 
 class BatchImageResult(BaseModel):
-    filename: str
+    filename: str = Field(description="提交时的图片引用（URL / 路径）")
     status: Literal["ok", "failed"]
     request_id: Optional[str] = None
     image_id: Optional[str] = None
@@ -57,6 +73,11 @@ class BatchImageResult(BaseModel):
     inference_time_ms: Optional[float] = None
     warnings: list[str] = Field(default_factory=list)
     error: Optional[str] = None
+    error_code: Optional[int] = Field(
+        default=None,
+        description="失败图片的独立错误码（V1.3 7.4）：400 引用无效/下载失败、"
+        "413 超大小上限、415 格式不支持、422 解码失败、500 内部错误",
+    )
 
 
 class BatchJobProgress(BaseModel):
@@ -66,11 +87,21 @@ class BatchJobProgress(BaseModel):
     failed: int
 
 
+class BatchJobSummary(BaseModel):
+    """任务结束后的汇总（设计文档 V1.3 7.4：summary 区分成功/失败计数）。"""
+
+    succeeded_count: int
+    failed_count: int
+
+
 class BatchJobData(BaseModel):
     job_id: str
     status: BatchStatus
     accepted: int
     progress: BatchJobProgress
+    summary: Optional[BatchJobSummary] = Field(
+        default=None, description="任务结束后返回成功/失败计数；进行中为 null"
+    )
     created_at: float = Field(description="任务创建时间戳（秒）")
     updated_at: float
     results: Optional[list[BatchImageResult]] = Field(
@@ -84,6 +115,9 @@ class ModelInfoClass(BaseModel):
     name: str
     cn_name: str
     first_batch: bool
+    stage: int = Field(
+        description="两阶段职责分层（V1.3 4.4）：1 = 大目标（一阶段全图），2 = 小目标（二阶段裁剪放大）"
+    )
 
 
 class ModelInfoData(BaseModel):

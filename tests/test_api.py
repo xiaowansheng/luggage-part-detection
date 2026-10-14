@@ -1,10 +1,12 @@
-"""API 集成测试：单图 / 批量 / health / model info / 错误码（设计文档 7.1、7.2）。"""
+"""API 集成测试：单图（文件流/Base64）/ 批量（URL 列表）/ health / model info / 错误码
+（设计文档 7.1、7.2，V1.3 传输方式与状态机）。"""
 from __future__ import annotations
 
 import base64
+import json
 import time
 
-from tests.conftest import build_client, make_suitcase_image
+from tests.conftest import build_client, make_batch_images
 
 
 def _upload_tuple(name: str, data: bytes):
@@ -12,9 +14,17 @@ def _upload_tuple(name: str, data: bytes):
     return ("file", (name, data, "image/jpeg"))
 
 
-def _batch_tuple(name: str, data: bytes):
-    """批量接口的 multipart 字段名是 files。"""
-    return ("files", (name, data, "image/jpeg"))
+def _wait_done(client, job_id: str, timeout: float = 15.0) -> dict:
+    """轮询到任务终态（SUCCESS / PARTIAL_SUCCESS / FAILED）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r = client.get(f"/api/v1/detect/batch/{job_id}")
+        assert r.status_code == 200
+        data = r.json()["data"]
+        if data["status"] in ("SUCCESS", "PARTIAL_SUCCESS", "FAILED"):
+            return data
+        time.sleep(0.1)
+    raise AssertionError("批量任务超时未完成")
 
 
 class TestBasicEndpoints:
@@ -32,8 +42,15 @@ class TestBasicEndpoints:
         assert info["class_count"] == 12
         names = [c["name"] for c in info["classes"]]
         assert names[0] == "suitcase_body" and "wheel" in names
+        # V1.3 类别体系：合并 fixed_handle、拆分 zipper_pull，不再有 top/side_handle
+        assert "fixed_handle" in names and "zipper_pull" in names and "zipper" in names
+        assert "top_handle" not in names and "side_handle" not in names
         first_batch = [c for c in info["classes"] if c["first_batch"]]
-        assert len(first_batch) == 7  # 设计文档第 11 节首批类别
+        assert len(first_batch) == 6  # 一期上线考核核心 6 类（V1.3 第 2/11 节）
+        # 两阶段职责分层（V1.3 4.4）
+        stages = {c["name"]: c["stage"] for c in info["classes"]}
+        assert stages["suitcase_body"] == 1 and stages["strap"] == 1
+        assert stages["wheel"] == 2 and stages["zipper_pull"] == 2
 
     def test_openapi_docs_available(self, client):
         assert client.get("/docs").status_code == 200
@@ -112,7 +129,7 @@ class TestDetectSingle:
 
     def test_400_empty_body(self, client):
         r = client.post("/api/v1/detect")
-        assert r.status_code == 422  # 缺少必需的 file 字段（请求校验）
+        assert r.status_code == 422  # 缺少必需的 file / image_base64 字段（请求校验）
         assert r.json()["code"] == 422
 
     def test_association_toggle(self, monkeypatch, sample_jpeg):
@@ -134,61 +151,158 @@ class TestDetectSingle:
             assert by_name["telescopic_handle"]["suitcase_id"] == 1
 
 
-class TestDetectBatch:
-    def _wait_done(self, client, job_id: str, timeout: float = 15.0) -> dict:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            r = client.get(f"/api/v1/detect/batch/{job_id}")
-            assert r.status_code == 200
-            data = r.json()["data"]
-            if data["status"] == "SUCCESS":
-                return data
-            time.sleep(0.1)
-        raise AssertionError("批量任务超时未完成")
+class TestDetectBase64:
+    """V1.3 7.1：单图接口支持二进制文件流或 Base64 上传。"""
 
-    def test_batch_flow(self, client):
-        files = [
-            _batch_tuple("a.jpg", make_suitcase_image(320, 240)),
-            _batch_tuple("b.jpg", make_suitcase_image(480, 360)),
-            _batch_tuple("bad.jpg", b"\xff\xd8\xff\xe0 broken"),
-        ]
-        r = client.post("/api/v1/detect/batch", files=files)
-        assert r.status_code == 202
-        body = r.json()
-        assert body["code"] == 0
-        submit = body["data"]
-        assert submit["accepted"] == 3
-        assert submit["job_id"].startswith("job-")
-        assert submit["poll_url"].endswith(submit["job_id"])
+    def test_base64_upload(self, client, sample_jpeg):
+        r = client.post(
+            "/api/v1/detect",
+            json={"image_base64": base64.b64encode(sample_jpeg).decode("ascii"),
+                  "filename": "a.jpg"},
+        )
+        assert r.status_code == 200
+        data = r.json()["data"]
+        assert data["image_width"] == 640 and data["detections"]
+        assert data["inference_time_ms"] > 0
 
-        done = self._wait_done(client, submit["job_id"])
-        assert done["progress"] == {"total": 3, "processed": 3, "succeeded": 2, "failed": 1}
-        by_name = {res["filename"]: res for res in done["results"]}
-        assert by_name["a.jpg"]["status"] == "ok"
-        assert by_name["a.jpg"]["image_width"] == 320
-        assert by_name["a.jpg"]["detections"]
-        assert by_name["bad.jpg"]["status"] == "failed"
-        assert by_name["bad.jpg"]["error"]
+    def test_base64_invalid(self, client):
+        r = client.post("/api/v1/detect", json={"image_base64": "!!not-base64!!"})
+        assert r.status_code == 422
+        assert r.json()["code"] == 422
 
-    def test_over_limit_rejected(self, monkeypatch):
-        c, _ = build_client(monkeypatch, batch_max_images=2)
+    def test_base64_of_corrupt_image(self, client):
+        payload = base64.b64encode(b"\xff\xd8\xff\xe0 broken").decode("ascii")
+        r = client.post("/api/v1/detect", json={"image_base64": payload})
+        assert r.status_code == 422  # base64 合法但图片解码失败
+        assert r.json()["code"] == 422
+
+    def test_base64_oversize(self, monkeypatch, sample_jpeg):
+        c, _ = build_client(monkeypatch, max_upload_mb=0.001)
         with c:
-            files = [
-                _batch_tuple(f"{i}.jpg", make_suitcase_image(64, 48)) for i in range(3)
-            ]
-            r = c.post("/api/v1/detect/batch", files=files)
+            payload = base64.b64encode(sample_jpeg).decode("ascii")
+            r = c.post("/api/v1/detect", json={"image_base64": payload})
+        assert r.status_code == 413
+
+    def test_base64_empty_decoded(self, client):
+        r = client.post("/api/v1/detect", json={"image_base64": ""})
+        assert r.status_code == 400  # base64 合法但解码后为空
+        assert r.json()["code"] == 400
+
+
+class TestDetectBatch:
+    """V1.3 7.1：批量接口仅接收图片 URL / 路径引用列表（JSON），Worker 异步拉取。"""
+
+    def test_batch_partial_success(self, monkeypatch, tmp_path):
+        """2 张好图 + 1 张坏图 -> PARTIAL_SUCCESS，逐图错误码 422（V1.3 7.4）。"""
+        refs = make_batch_images(tmp_path / "imgs")
+        c, _ = build_client(monkeypatch, batch_local_dir=str(tmp_path / "imgs"))
+        with c:
+            r = c.post("/api/v1/detect/batch", json={"images": refs})
+            assert r.status_code == 202
+            submit = r.json()["data"]
+            assert submit["accepted"] == 3
+            assert submit["job_id"].startswith("job-")
+            assert submit["poll_url"].endswith(submit["job_id"])
+
+            done = _wait_done(c, submit["job_id"])
+            assert done["status"] == "PARTIAL_SUCCESS"
+            assert done["progress"] == {
+                "total": 3, "processed": 3, "succeeded": 2, "failed": 1,
+            }
+            # summary 区分成功/失败计数（V1.3 7.4）
+            assert done["summary"] == {"succeeded_count": 2, "failed_count": 1}
+            by_ref = {res["filename"]: res for res in done["results"]}
+            good = by_ref[refs[0]]
+            assert good["status"] == "ok"
+            assert good["image_width"] == 320
+            assert good["image_id"] and good["detections"]
+            bad = by_ref[[ref for ref in refs if ref.endswith("bad.jpg")][0]]
+            assert bad["status"] == "failed"
+            assert bad["error_code"] == 422  # 图片解码失败的独立错误码
+            assert bad["error"]
+
+    def test_batch_all_success(self, monkeypatch, tmp_path):
+        refs = make_batch_images(tmp_path / "imgs", n_good=2, with_bad=False)
+        c, _ = build_client(monkeypatch, batch_local_dir=str(tmp_path / "imgs"))
+        with c:
+            r = c.post("/api/v1/detect/batch", json={"images": refs})
+            done = _wait_done(c, r.json()["data"]["job_id"])
+            assert done["status"] == "SUCCESS"
+            assert done["summary"] == {"succeeded_count": 2, "failed_count": 0}
+            assert all(res["status"] == "ok" for res in done["results"])
+
+    def test_local_path_outside_allowlist_fails_per_image(self, monkeypatch, tmp_path):
+        """白名单外的本地路径 -> 逐图失败（400），任务 PARTIAL_SUCCESS 而非整体 FAILED。"""
+        inside = tmp_path / "inside"
+        outside = tmp_path / "outside"
+        refs = make_batch_images(inside, n_good=1, with_bad=False)
+        make_batch_images(outside, n_good=1, with_bad=False)
+        c, _ = build_client(monkeypatch, batch_local_dir=str(inside))
+        with c:
+            r = c.post(
+                "/api/v1/detect/batch",
+                json={"images": refs + [str(outside / "img000.jpg")]},
+            )
+            done = _wait_done(c, r.json()["data"]["job_id"])
+            assert done["status"] == "PARTIAL_SUCCESS"
+            failed = [res for res in done["results"] if res["status"] == "failed"]
+            assert len(failed) == 1 and failed[0]["error_code"] == 400
+
+    def test_over_limit_rejected(self, monkeypatch, tmp_path):
+        c, _ = build_client(
+            monkeypatch, batch_max_images=2, batch_local_dir=str(tmp_path)
+        )
+        with c:
+            r = c.post(
+                "/api/v1/detect/batch",
+                json={"images": ["x1.jpg", "x2.jpg", "x3.jpg"]},
+            )
         assert r.status_code == 400
         assert "不超过 2" in r.json()["message"]
+
+    def test_empty_images_rejected(self, client):
+        r = client.post("/api/v1/detect/batch", json={"images": []})
+        assert r.status_code == 400
+
+    def test_invalid_body_rejected(self, client):
+        # 非 JSON 结构 / 缺少 images 字段 -> 422（请求校验）
+        r1 = client.post(
+            "/api/v1/detect/batch",
+            content="not-json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert r1.status_code == 422
+        r2 = client.post("/api/v1/detect/batch", json={"foo": "bar"})
+        assert r2.status_code == 422
+        # images 含非字符串 -> 422
+        r3 = client.post("/api/v1/detect/batch", json={"images": [123]})
+        assert r3.status_code == 422
+
+    def test_request_body_too_large(self, monkeypatch):
+        """请求体超过批量上限 -> 413（V1.3 7.2：应用层兜底，网关为第一道防线）。"""
+        c, _ = build_client(monkeypatch, batch_max_request_mb=0.001)  # ~1 KB
+        # 请求体明显超过 1 KB（10 个长 URL 引用）
+        big_refs = [f"http://storage.local/prefix-{i}/" + "x" * 240 for i in range(10)]
+        with c:
+            r = c.post("/api/v1/detect/batch", json={"images": big_refs})
+        assert r.status_code == 413
+        assert r.json()["code"] == 413
 
     def test_job_not_found(self, client):
         r = client.get("/api/v1/detect/batch/job-nonexistent")
         assert r.status_code == 404
         assert r.json()["code"] == 404
 
-    def test_429_concurrency_limit(self, monkeypatch):
+    def test_429_concurrency_limit(self, monkeypatch, tmp_path):
         import time as _time
 
-        c, app = build_client(monkeypatch, batch_max_active_jobs=1)
+        imgs = tmp_path / "imgs"
+        refs = make_batch_images(imgs, n_good=1, with_bad=False)
+        c, app = build_client(
+            monkeypatch,
+            batch_max_active_jobs=1,
+            batch_local_dir=str(imgs),
+        )
         detector = app.state.detector
         orig = detector.detect
 
@@ -198,30 +312,25 @@ class TestDetectBatch:
 
         detector.detect = slow_detect
         with c:
-            r1 = c.post(
-                "/api/v1/detect/batch",
-                files=[_batch_tuple("a.jpg", make_suitcase_image(64, 48))],
-            )
+            r1 = c.post("/api/v1/detect/batch", json={"images": refs})
             assert r1.status_code == 202
-            r2 = c.post(
-                "/api/v1/detect/batch",
-                files=[_batch_tuple("b.jpg", make_suitcase_image(64, 48))],
-            )
+            r2 = c.post("/api/v1/detect/batch", json={"images": refs})
             assert r2.status_code == 429
             assert r2.json()["code"] == 429
             # 第一个任务最终能完成
-            done = self._wait_done(c, r1.json()["data"]["job_id"])
+            done = _wait_done(c, r1.json()["data"]["job_id"])
             assert done["status"] == "SUCCESS"
 
 
 class TestBatchRestartRecovery:
-    """设计文档 V1.2 7.4：服务重启后未完成任务统一置 FAILED（原因：服务重启）。"""
+    """设计文档 V1.3 7.4：服务重启后未完成任务统一置 FAILED（原因：服务重启）。"""
 
     def test_unfinished_marked_failed_after_restart(self, tmp_path):
         from app.config import Settings
         from app.services.batch import (
             RESTART_ERROR,
             STATUS_FAILED,
+            STATUS_PARTIAL_SUCCESS,
             STATUS_PROCESSING,
             STATUS_SUCCESS,
             BatchJob,
@@ -237,8 +346,13 @@ class TestBatchRestartRecovery:
         finished = BatchJob(job_id="job-restart-done", accepted=1, total=1)
         finished.status = STATUS_SUCCESS
         finished.processed = finished.succeeded = 1
+        partial = BatchJob(job_id="job-restart-partial", accepted=2, total=2)
+        partial.status = STATUS_PARTIAL_SUCCESS  # PARTIAL_SUCCESS 属终态，重启后原样保留
+        partial.processed = partial.total = 2
+        partial.succeeded, partial.failed = 1, 1
         m1._persist(running)
         m1._persist(finished)
+        m1._persist(partial)
 
         # 模拟服务重启：新管理器实例从落盘状态恢复
         m2 = BatchJobManager(runner=lambda f, d: {}, settings=settings)
@@ -250,24 +364,32 @@ class TestBatchRestartRecovery:
         rec_done = m2.get("job-restart-done")
         assert rec_done.status == STATUS_SUCCESS  # 已完成任务原样保留
 
+        rec_partial = m2.get("job-restart-partial")
+        assert rec_partial.status == STATUS_PARTIAL_SUCCESS  # 部分成功也是终态
+
     def test_api_returns_failed_job_after_recreate(self, monkeypatch, tmp_path):
         """提交任务 -> 重建应用（等价重启）-> 轮询到 FAILED（服务重启）。"""
-        import json as _json
-
-        c, _ = build_client(monkeypatch, batch_state_dir=str(tmp_path))
+        imgs = tmp_path / "imgs"
+        refs = make_batch_images(imgs, n_good=1, with_bad=False)
+        c, _ = build_client(
+            monkeypatch,
+            batch_state_dir=str(tmp_path / "state"),
+            batch_local_dir=str(imgs),
+        )
         with c:
-            r = c.post(
-                "/api/v1/detect/batch",
-                files=[_batch_tuple("a.jpg", make_suitcase_image(64, 48))],
-            )
+            r = c.post("/api/v1/detect/batch", json={"images": refs})
             job_id = r.json()["data"]["job_id"]
         # 篡改落盘状态为未完成，模拟重启时任务被中断
-        state_file = tmp_path / f"{job_id}.json"
-        state = _json.loads(state_file.read_text(encoding="utf-8"))
+        state_file = tmp_path / "state" / f"{job_id}.json"
+        state = json.loads(state_file.read_text(encoding="utf-8"))
         state["status"] = "PROCESSING"
-        state_file.write_text(_json.dumps(state), encoding="utf-8")
+        state_file.write_text(json.dumps(state), encoding="utf-8")
 
-        c2, _ = build_client(monkeypatch, batch_state_dir=str(tmp_path))
+        c2, _ = build_client(
+            monkeypatch,
+            batch_state_dir=str(tmp_path / "state"),
+            batch_local_dir=str(imgs),
+        )
         with c2:
             r2 = c2.get(f"/api/v1/detect/batch/{job_id}")
             assert r2.status_code == 200

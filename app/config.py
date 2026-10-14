@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     inference_concurrency: int = 2
     # 部件-箱体几何关联（设计文档 V1.2 4.5：第二版能力，规则先行实现，默认关闭）
     associate: bool = False
+    # 两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦——一阶段大目标、二阶段裁剪小目标，默认关闭）
+    two_stage: bool = False
+    # 两阶段裁剪时主体框外扩比例（设计文档 V1.3 4.4：10%~20%）
+    crop_pad_ratio: float = 0.15
 
     # ---- 输入规格（设计文档 7.2）----
     max_upload_mb: float = 20.0
@@ -60,8 +64,15 @@ class Settings(BaseSettings):
     hard_example_capture: bool = True
     hard_example_dir: str = "data/hard_examples"
 
-    # ---- 批量接口（设计文档 7.1、V1.2 7.4 状态机）----
+    # ---- 批量接口（设计文档 7.1、V1.3 7.1/7.2/7.4）----
     batch_max_images: int = 100
+    # 批量请求体上限（设计文档 V1.3 7.2：网关为第一道防线，应用层兜底校验）
+    batch_max_request_mb: float = 50.0
+    # Worker 拉取单张图片（http 引用）的超时秒数
+    batch_fetch_timeout_seconds: float = 30.0
+    # 允许批量引用的本地目录白名单（V1.3 7.1：仅接收对象存储 URL / 内网共享路径）；
+    # 空 = 禁止本地路径引用（防任意文件读取）
+    batch_local_dir: str = ""
     batch_max_active_jobs: int = 4
     # 任务结果保留 24 小时（设计文档 V1.2 7.4）
     job_ttl_seconds: int = 86400
@@ -74,3 +85,7 @@ class Settings(BaseSettings):
     @property
     def max_upload_bytes(self) -> int:
         return int(self.max_upload_mb * 1024 * 1024)
+
+    @property
+    def batch_max_request_bytes(self) -> int:
+        return int(self.batch_max_request_mb * 1024 * 1024)

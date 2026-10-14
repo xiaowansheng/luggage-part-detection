@@ -34,5 +34,10 @@ def bad_request(message: str) -> ApiError:
     return ApiError(400, message)
 
 
+def invalid_request(message: str) -> ApiError:
+    """请求体/参数校验失败（422，语义与 FastAPI 自动校验一致）。"""
+    return ApiError(422, message)
+
+
 def not_found(message: str) -> ApiError:
     return ApiError(404, message)

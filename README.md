@@ -5,8 +5,9 @@
 
 - 核心模型：YOLO 目标检测（ultralytics 训练，ONNX Runtime 部署）
 - 服务框架：Python + FastAPI
-- 类别体系：12 类（箱体结构 8 类 + 附属物品 4 类），首批落地 7 类，
-  定义见 `configs/classes.yaml`
+- 类别体系（V1.3）：12 类（箱体结构 8 类 + 附属物品 4 类），首轮全量标注 12 类、
+  一期上线考核核心 6 类（`fixed_handle`、`zipper_pull` 等为 V1.3 合并/拆分后的
+  类别），定义见 `configs/classes.yaml`
 
 ## 目录结构
 
@@ -28,9 +29,10 @@
 │   └── export_model.py       # 导出 ONNX 并自检
 ├── app/                      # FastAPI 推理服务
 │   ├── main.py               # 应用入口（统一错误结构、request_id 中间件）
-│   ├── api/detect.py         # 单图 / 批量 / health / model info 路由
-│   ├── services/detector.py  # ultralytics / onnx / mock 三种检测后端 + 推理流水线
-│   ├── services/batch.py     # 批量异步任务（状态机、落盘、重启恢复、并发限制）
+│   ├── api/detect.py         # 单图（文件流/Base64）/ 批量（URL 列表）/ health / model info 路由
+│   ├── services/detector.py  # ultralytics / onnx / mock 三种检测后端 + 两阶段裁剪检测（V1.3 4.4）+ 推理流水线
+│   ├── services/batch.py     # 批量异步任务（URL 引用拉取、PARTIAL_SUCCESS 状态机、落盘、重启恢复、并发限制）
+│   ├── services/fetcher.py   # 批量图片引用拉取（http(s) 下载 / 白名单内本地路径，V1.3 7.1）
 │   ├── services/association.py    # 部件-箱体几何关联（V1.2 4.5）
 │   ├── services/hard_examples.py  # 难例触发捕获与落盘（V1.2 5.5）
 │   ├── schemas/detection.py  # 接口数据模型
@@ -84,15 +86,26 @@ python scripts/export_model.py
 
 | 接口 | 功能 |
 | --- | --- |
-| `POST /api/v1/detect` | 单图识别，同步返回；`?visualize=true` 附带标注图 base64 |
-| `POST /api/v1/detect/batch` | 批量任务（单次 ≤ 100 张），返回 `job_id` |
-| `GET /api/v1/detect/batch/{job_id}` | 查询批量任务进度与逐图结果 |
+| `POST /api/v1/detect` | 单图识别，同步返回；multipart 文件流或 JSON Base64 上传（V1.3 7.1）；`?visualize=true` 附带标注图 base64 |
+| `POST /api/v1/detect/batch` | 批量任务（单次 ≤ 100 张），**仅接收图片 URL / 内网路径列表（JSON，不接收文件直传）**，返回 `job_id` |
+| `GET /api/v1/detect/batch/{job_id}` | 查询批量任务进度、summary 与逐图结果（含失败图片独立错误码） |
 | `GET /api/v1/health` | 健康检查 |
-| `GET /api/v1/model/info` | 模型版本、类别体系、运行配置 |
+| `GET /api/v1/model/info` | 模型版本、类别体系（含两阶段 stage 分层）、运行配置 |
 
 ```bash
+# 单图：multipart 文件流
 curl -X POST "http://127.0.0.1:8000/api/v1/detect?visualize=true" \
      -H "X-Request-ID: req-demo-001" -F "file=@suitcase.jpg"
+
+# 单图：JSON Base64
+curl -X POST "http://127.0.0.1:8000/api/v1/detect" \
+     -H "Content-Type: application/json" \
+     -d '{"image_base64": "'$(base64 -w0 suitcase.jpg)'", "filename": "suitcase.jpg"}'
+
+# 批量：仅图片 URL / 内网路径列表（由 Worker 异步拉取解码，V1.3 7.1）
+curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
+     -H "Content-Type: application/json" \
+     -d '{"images": ["http://storage.local/imgs/001.jpg", "/mnt/share/imgs/002.jpg"]}'
 ```
 
 响应统一为 `{code, message, data}`；`code` 与 HTTP 状态码语义一致：
@@ -123,6 +136,8 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect?visualize=true" \
 | `SUITCASE_INFERENCE_IMAGE_SIZE` | `1280` | 推理分辨率（V1.2 4.4：1280 起步） |
 | `SUITCASE_INFERENCE_CONCURRENCY` | `2` | 同时推理图片数上限（V1.2 7.4 信号量，GPU 建议 1~2） |
 | `SUITCASE_ASSOCIATE` | `false` | 部件-箱体几何关联（V1.2 4.5，默认关闭=第一版语义） |
+| `SUITCASE_TWO_STAGE` | `false` | 两阶段裁剪检测（V1.3 4.4：一阶段大目标、二阶段按箱体裁剪放大检小目标，职责解耦） |
+| `SUITCASE_CROP_PAD_RATIO` | `0.15` | 两阶段裁剪时主体框外扩比例（V1.3 4.4：10%~20%） |
 | `SUITCASE_HARD_EXAMPLE_CAPTURE` | `true` | 难例触发捕获落盘（V1.2 5.5 一期） |
 | `SUITCASE_HARD_EXAMPLE_DIR` | `data/hard_examples` | 难例库目录 |
 | `SUITCASE_CLASSES_FILE` | `configs/classes.yaml` | 类别体系配置路径 |
@@ -131,6 +146,9 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect?visualize=true" \
 | `SUITCASE_DOWNSCALE_OVERSIZE` | `true` | 超长边时压缩（false 则 413 拒绝） |
 | `SUITCASE_MIN_IMAGE_LONG_SIDE` | `1280` | 长边建议下限，仅告警不拒绝（设计文档 7.2） |
 | `SUITCASE_BATCH_MAX_IMAGES` | `100` | 单次批量上限 |
+| `SUITCASE_BATCH_MAX_REQUEST_MB` | `50` | 批量请求体上限（V1.3 7.2：网关兜底的应用层校验，防误用文件直传） |
+| `SUITCASE_BATCH_LOCAL_DIR` | 空 | 批量接口允许引用的本地目录白名单（V1.3 7.1）；空 = 禁止本地路径引用（防任意文件读取） |
+| `SUITCASE_BATCH_FETCH_TIMEOUT_SECONDS` | `30` | Worker 拉取单张图片（http 引用）的超时 |
 | `SUITCASE_BATCH_MAX_ACTIVE_JOBS` | `4` | 并发批量任务上限（超出 429） |
 | `SUITCASE_JOB_TTL_SECONDS` | `86400` | 批量任务结果保留时长（V1.2 7.4：24 小时） |
 | `SUITCASE_BATCH_STATE_DIR` | `data/batch_jobs` | 批量任务状态落盘目录（重启恢复用） |
@@ -143,10 +161,21 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect?visualize=true" \
 中心点包含、交集 IoU、离散兜底三级规则归属；无法裁决输出 `-1`。关闭时恒为
 `0`（第一版默认语义），接口无破坏性变更。
 
+## 两阶段裁剪检测（V1.3 4.4，默认关闭）
+
+开启 `SUITCASE_TWO_STAGE=true` 后，推理包装为两阶段模式（`two-stage(<backend>)`）：
+一阶段全图推理**只保留大目标**（`suitcase_body`、`telescopic_handle`、
+`fixed_handle`、`strap`——类别表中 `stage: 1` 的条目）；按 `suitcase_body` 框外扩
+`SUITCASE_CROP_PAD_RATIO`（10%~20%）裁剪放大后二阶段推理，**只保留小目标**
+（`stage: 2` 的条目），坐标按裁剪偏移逆映射回原图，合并后做同类 NMS 去重
+（跨裁剪重叠区域的重复检出）。两阶段类别集合不相交（职责解耦），因此不会
+出现同一目标被两阶段重复检出。注意两阶段模式的端到端耗时随裁剪框数量线性
+增长（V1.3 7.2：P95 延迟目标为单阶段 1,280 分辨率基线）。
+
 ## 难例回流（V1.2 5.5，一期：捕获 + 落盘）
 
 推理服务内置难例触发捕获：置信度落在 [0.30, 0.50) 的边缘样本、
-`top_handle` 与 `telescopic_handle` 框 IoU > 0.8、单个箱体内轮子数 > 8 等
+`fixed_handle` 与 `telescopic_handle` 框 IoU > 0.8、单个箱体内轮子数 > 8 等
 结构冲突。命中的原图与检测元数据（request_id、触发原因与涉及类别）按
 「触发原因 / 涉及类别」两级分桶写入难例库 `data/hard_examples/`，供人工
 抽样复核与增量训练（二期机制）。落盘失败仅记日志，不影响接口响应；含
@@ -160,9 +189,13 @@ python -m pytest tests/ -q
 
 覆盖：图片校验（413/415/422、EXIF 方向、超长边压缩）、letterbox 坐标还原
 （往返一致性）、NMS、mock 检测器确定性、ONNX 后处理（手工构造 ONNX 模型端到端
-验证坐标/置信度/NMS）、部件-箱体关联规则（V1.2 4.5 各裁决分支）、难例触发
-捕获与两级分桶落盘、API 单图与批量全流程（含 request_id 透传、并发 429、
-状态机大写枚举、重启后未完成任务置 FAILED）。
+验证坐标/置信度/NMS）、两阶段裁剪检测（V1.3 4.4：职责解耦过滤、坐标逆映射、
+跨裁剪同类去重、mock 包装端到端）、部件-箱体关联规则（V1.2 4.5 各裁决分支）、
+难例触发捕获与两级分桶落盘、批量引用拉取（白名单内本地路径/file://、越界与
+逃逸拒绝、大小超限、http 下载失败）、API 单图（multipart 与 Base64 两种上传）
+与批量全流程（URL/路径 JSON 提交、请求体 413 兜底、逐图错误码、
+PARTIAL_SUCCESS、request_id 透传、并发 429、状态机大写枚举、重启后未完成
+任务置 FAILED）。
 
 ## 部署要点（对应设计文档第 8 节）
 
@@ -171,10 +204,15 @@ python -m pytest tests/ -q
   还原已与 ultralytics 原生实现对齐验证）
 - 并发防护（V1.2 7.4）：全局推理信号量限制同时推理图片数，防并发大图
   解码/推理造成内存/显存峰值；单图接口在线程池执行解码与推理
-- 批量任务状态机（V1.2 7.4）：`PENDING -> PROCESSING -> SUCCESS | FAILED`，
-  逐图失败记入结果清单；任务状态落盘到 `data/batch_jobs/`，服务重启后
-  未完成任务统一置为 `FAILED`（原因：服务重启），客户端凭 job_id 重提；
-  已结束任务保留 24 小时后自动清理
+- 批量任务状态机（V1.3 7.4）：`PENDING -> PROCESSING -> SUCCESS |
+  PARTIAL_SUCCESS | FAILED`。批量接口仅接收图片 URL / 内网路径引用，
+  Worker 异步拉取解码（请求体应用层兜底 ≤ 50 MB）；个别图片失败（400
+  引用无效 / 413 超限 / 415 格式 / 422 解码）不整体置 FAILED——已成功
+  图片的推理结果保留，任务进入 PARTIAL_SUCCESS，`summary` 区分
+  `succeeded_count` / `failed_count` 且每张失败图片带独立错误码
+  `error_code`，调用方仅重提失败子集；任务状态落盘到 `data/batch_jobs/`，
+  服务重启后未完成任务统一置为 `FAILED`（原因：服务重启），已结束任务
+  保留 24 小时后自动清理
 - 高吞吐低延迟：后续可按设计文档引入动态批处理、TensorRT 或任务队列
 - POC 阶段无鉴权，生产化前需增加 API Key / 网关（设计文档 7.2）
 

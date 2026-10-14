@@ -2,7 +2,8 @@
 
 触发规则：
 - low_confidence：存在置信度落在 [0.30, 0.50) 的检测（误检/漏检高发区）。
-- structural_conflict:handle_overlap：top_handle 与 telescopic_handle 框 IoU > 0.8。
+- structural_conflict:handle_overlap：fixed_handle 与 telescopic_handle 框 IoU > 0.8
+  （V1.3 起 top/side_handle 合并为 fixed_handle）。
 - structural_conflict:wheel_count：单个 suitcase_body 范围内检出超过 8 个轮子。
 
 落盘内容：原图 + JSON 元数据（触发原因、涉及类别、检测结果、request_id），
@@ -56,20 +57,20 @@ def detect_reasons(detections: Sequence[_DetectionLike], catalog: ClassCatalog) 
             HardExampleReason("low_confidence", "low_confidence", tuple(sorted(marginal_classes)))
         )
 
-    id_top = catalog.by_name("top_handle")
+    id_fixed = catalog.by_name("fixed_handle")
     id_tele = catalog.by_name("telescopic_handle")
     id_body = catalog.by_name("suitcase_body")
     id_wheel = catalog.by_name("wheel")
 
-    if id_top and id_tele:
-        tops = [d for d in detections if d.class_id == id_top.id]
+    if id_fixed and id_tele:
+        tops = [d for d in detections if d.class_id == id_fixed.id]
         teles = [d for d in detections if d.class_id == id_tele.id]
         if any(box_iou(a.bbox, b.bbox) > HANDLE_IOU_LIMIT for a in tops for b in teles):
             reasons.append(
                 HardExampleReason(
                     "structural_conflict:handle_overlap",
                     "structural_conflict",
-                    tuple(sorted((id_top.name, id_tele.name))),
+                    tuple(sorted((id_fixed.name, id_tele.name))),
                 )
             )
 

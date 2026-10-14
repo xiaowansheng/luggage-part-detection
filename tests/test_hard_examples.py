@@ -50,12 +50,12 @@ class TestDetectReasons:
     def test_handle_overlap_conflict(self, catalog):
         m = ids(catalog)
         dets = [
-            RawDetection(m["top_handle"], 0.9, (0, 0, 100, 20)),
+            RawDetection(m["fixed_handle"], 0.9, (0, 0, 100, 20)),
             RawDetection(m["telescopic_handle"], 0.9, (2, 0, 102, 20)),  # IoU>0.8
         ]
         reasons = detect_reasons(dets, catalog)
         assert reasons[0].label == "structural_conflict:handle_overlap"
-        assert reasons[0].classes == ("telescopic_handle", "top_handle")
+        assert reasons[0].classes == ("fixed_handle", "telescopic_handle")
 
     def test_wheel_count_conflict(self, catalog):
         m = ids(catalog)
@@ -78,7 +78,7 @@ class TestDetectReasons:
         dets = [
             RawDetection(m["suitcase_body"], 0.95, (0, 0, 500, 500)),
             RawDetection(m["wheel"], 0.9, (50, 450, 90, 490)),
-            RawDetection(m["top_handle"], 0.88, (200, 0, 300, 30)),
+            RawDetection(m["fixed_handle"], 0.88, (200, 0, 300, 30)),
             RawDetection(m["telescopic_handle"], 0.85, (230, 30, 270, 200)),  # 与提手 IoU 低
         ]
         assert detect_reasons(dets, catalog) == []

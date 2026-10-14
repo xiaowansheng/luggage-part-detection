@@ -18,6 +18,8 @@ class ClassMeta:
     color: tuple[int, int, int]
     first_batch: bool
     note: str = ""
+    # 两阶段检测职责分层（设计文档 V1.3 4.4）：1 = 大目标（一阶段全图），2 = 小目标（二阶段裁剪放大）
+    stage: int = 1
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,9 @@ def load_class_catalog(path: str | Path) -> ClassCatalog:
     raw = yaml.safe_load(file.read_text(encoding="utf-8"))
     classes: list[ClassMeta] = []
     for item in raw.get("classes") or []:
+        stage = int(item.get("stage", 1))
+        if stage not in (1, 2):
+            raise ValueError(f"类别 stage 必须是 1 或 2（V1.3 4.4 两阶段分层）: {item.get('name')}")
         classes.append(
             ClassMeta(
                 id=int(item["id"]),
@@ -58,6 +63,7 @@ def load_class_catalog(path: str | Path) -> ClassCatalog:
                 color=tuple(int(v) for v in item.get("color", (255, 255, 255))),
                 first_batch=bool(item.get("first_batch", False)),
                 note=str(item.get("note", "")),
+                stage=stage,
             )
         )
     ids = [c.id for c in classes]

@@ -1,13 +1,18 @@
 """批量识别异步任务管理（设计文档 7.1：提交返回 job_id，轮询获取进度与结果）。
 
-任务状态机（设计文档 V1.2 7.4）：
+任务状态机（设计文档 V1.3 7.4）：
 
-    PENDING -> PROCESSING -> SUCCESS
-                    |
-                    +--------> FAILED（记录失败原因与失败图片清单）
+    PENDING -> PROCESSING ┬-> SUCCESS          （全部图片处理成功）
+                          ├-> PARTIAL_SUCCESS  （部分图片失败；已成功图片的结果保留，
+                          │                     summary 区分成功/失败计数与逐图错误码）
+                          └-> FAILED           （任务级失败：入队异常、服务重启等）
 
-逐图失败不改变任务状态（记入 results 与 progress.failed）；仅当任务本身
-异常终止才置 FAILED。
+逐图失败（下载失败 400、超限 413、格式 415、解码 422 等）不把任务整体置为
+FAILED——已成功图片的推理结果正常保留，任务进入 PARTIAL_SUCCESS，避免前序
+推理算力作废；调用方凭逐图 error_code 仅重提失败子集，而非整批重跑。
+
+批量接口仅接收图片 URL / 内网路径引用（设计文档 V1.3 7.1），由本模块的
+Worker 流程异步拉取（app/services/fetcher.py）后解码推理。
 
 任务状态落盘到 batch_state_dir（每张图片处理后写一次 JSON）：
 - 服务重启后，未完成（PENDING/PROCESSING）的任务统一置为 FAILED，
@@ -29,18 +34,20 @@ from typing import Callable
 
 from app import errors
 from app.config import Settings, resolve_path
+from app.services.fetcher import fetch_image
 
 logger = logging.getLogger(__name__)
 
-# 单图处理函数：filename, image_bytes -> DetectData 字典；失败抛 ApiError
+# 单图处理函数：filename, image_bytes -> DetectData 字典；失败抛 ApiError（code 即错误码）
 ImageRunner = Callable[[str, bytes], dict]
 
 STATUS_PENDING = "PENDING"
 STATUS_PROCESSING = "PROCESSING"
 STATUS_SUCCESS = "SUCCESS"
+STATUS_PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
 STATUS_FAILED = "FAILED"
 ACTIVE_STATUSES = (STATUS_PENDING, STATUS_PROCESSING)
-FINISHED_STATUSES = (STATUS_SUCCESS, STATUS_FAILED)
+FINISHED_STATUSES = (STATUS_SUCCESS, STATUS_PARTIAL_SUCCESS, STATUS_FAILED)
 
 RESTART_ERROR = "服务重启"
 
@@ -48,7 +55,7 @@ RESTART_ERROR = "服务重启"
 def check_batch_limit(count: int, settings: Settings) -> None:
     """批量图片数上限校验（接口层与任务管理器共用同一实现与文案）。"""
     if count == 0:
-        raise errors.bad_request("至少上传一张图片")
+        raise errors.bad_request("至少提交一张图片（URL / 路径引用）")
     if count > settings.batch_max_images:
         raise errors.bad_request(
             f"单次批量任务不超过 {settings.batch_max_images} 张，当前 {count} 张"
@@ -81,6 +88,12 @@ class BatchJob:
                 "succeeded": self.succeeded,
                 "failed": self.failed,
             },
+            # 任务结束后的成功/失败汇总（设计文档 V1.3 7.4：summary 区分计数）
+            "summary": (
+                {"succeeded_count": self.succeeded, "failed_count": self.failed}
+                if finished
+                else None
+            ),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "results": self.results if finished else None,
@@ -173,9 +186,12 @@ class BatchJobManager:
 
     # -- 对外接口 ---------------------------------------------------------
 
-    async def submit(self, items: list[tuple[str, bytes]]) -> str:
-        """提交批量任务，返回 job_id。items 为 (filename, image_bytes) 列表。"""
-        check_batch_limit(len(items), self._settings)
+    async def submit(self, refs: list[str]) -> str:
+        """提交批量任务，返回 job_id。refs 为图片引用（URL / 白名单内路径）列表。"""
+        check_batch_limit(len(refs), self._settings)
+        for ref in refs:
+            if not isinstance(ref, str) or not ref.strip():
+                raise errors.bad_request("图片引用列表包含空值")
         async with self._lock:
             self._purge_expired_locked()
             if self._active_count() >= self._settings.batch_max_active_jobs:
@@ -183,14 +199,14 @@ class BatchJobManager:
                     f"并发批量任务已达上限 {self._settings.batch_max_active_jobs}，请稍后重试"
                 )
             job_id = f"job-{secrets.token_hex(8)}"
-            job = BatchJob(job_id=job_id, accepted=len(items), total=len(items))
+            job = BatchJob(job_id=job_id, accepted=len(refs), total=len(refs))
             self._jobs[job_id] = job
             self._persist(job)
 
-        task = asyncio.create_task(self._run(job, items))
+        task = asyncio.create_task(self._run(job, refs))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        logger.info("批量任务已提交 job=%s images=%d", job_id, len(items))
+        logger.info("批量任务已提交 job=%s images=%d", job_id, len(refs))
         return job_id
 
     async def _run_one(self, filename: str, image_bytes: bytes) -> dict:
@@ -199,24 +215,48 @@ class BatchJobManager:
                 return await asyncio.to_thread(self._runner, filename, image_bytes)
         return await asyncio.to_thread(self._runner, filename, image_bytes)
 
-    async def _run(self, job: BatchJob, items: list[tuple[str, bytes]]) -> None:
+    async def _run(self, job: BatchJob, refs: list[str]) -> None:
         job.status = STATUS_PROCESSING
         job.updated_at = time.time()
         self._persist(job)
         try:
-            for filename, image_bytes in items:
+            for ref in refs:
                 result: dict
                 try:
-                    # 推理是 CPU/GPU 密集型同步代码，放线程池避免阻塞事件循环
+                    # 拉取（网络/磁盘 IO）与推理（CPU/GPU 密集）均为阻塞代码，
+                    # 放线程池避免阻塞事件循环；推理受全局信号量约束（V1.2 7.4）
+                    filename, image_bytes = await asyncio.to_thread(
+                        fetch_image, ref, self._settings
+                    )
                     data = await self._run_one(filename, image_bytes)
                     data.pop("visualization_base64", None)  # 批量结果不带可视化，控制响应体积
-                    result = {"filename": filename, "status": "ok", **data}
+                    result = {"filename": ref, "status": "ok", **data}
                     job.succeeded += 1
+                except errors.ApiError as exc:
+                    # 逐图失败：独立错误码 + 可展示原因（V1.3 7.4），不整体置 FAILED
+                    result = {
+                        "filename": ref,
+                        "status": "failed",
+                        "error": exc.message,
+                        "error_code": exc.code,
+                    }
+                    job.failed += 1
+                    logger.warning(
+                        "批量任务 job=%s 图片 %s 处理失败(%s): %s",
+                        job.job_id, ref, exc.code, exc.message,
+                    )
                 except Exception as exc:
                     message = str(exc) or exc.__class__.__name__
-                    result = {"filename": filename, "status": "failed", "error": message}
+                    result = {
+                        "filename": ref,
+                        "status": "failed",
+                        "error": message,
+                        "error_code": 500,
+                    }
                     job.failed += 1
-                    logger.warning("批量任务 job=%s 图片 %s 处理失败: %s", job.job_id, filename, message)
+                    logger.warning(
+                        "批量任务 job=%s 图片 %s 处理失败: %s", job.job_id, ref, message
+                    )
                 job.results.append(result)
                 job.processed += 1
                 job.updated_at = time.time()
@@ -228,11 +268,14 @@ class BatchJobManager:
             self._persist(job)
             logger.exception("批量任务异常终止 job=%s", job.job_id)
             return
-        job.status = STATUS_SUCCESS
+        # 部分成功语义（V1.3 7.4）：有失败图片时任务进入 PARTIAL_SUCCESS，
+        # 已成功图片的推理结果保留，避免前序算力作废
+        job.status = STATUS_SUCCESS if job.failed == 0 else STATUS_PARTIAL_SUCCESS
         job.updated_at = time.time()
         self._persist(job)
         logger.info(
-            "批量任务完成 job=%s ok=%d failed=%d", job.job_id, job.succeeded, job.failed
+            "批量任务完成 job=%s status=%s ok=%d failed=%d",
+            job.job_id, job.status, job.succeeded, job.failed,
         )
 
     def get(self, job_id: str) -> BatchJob | None:

@@ -22,7 +22,7 @@ import numpy as np
 from PIL import Image
 
 from app.config import Settings, resolve_path
-from app.services.association import assign_suitcase_ids
+from app.services.association import assign_suitcase_ids, box_iou
 from app.services.hard_examples import detect_reasons, save_hard_example
 from app.utils.classes import ClassCatalog
 from app.utils.image import (
@@ -68,7 +68,13 @@ class BaseDetector(ABC):
             "conf_threshold": self.settings.conf_threshold,
             "iou_threshold": self.settings.iou_threshold,
             "classes": [
-                {"id": c.id, "name": c.name, "cn_name": c.cn_name, "first_batch": c.first_batch}
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "cn_name": c.cn_name,
+                    "first_batch": c.first_batch,
+                    "stage": c.stage,
+                }
                 for c in self.catalog.classes
             ],
             "class_count": len(self.catalog.classes),
@@ -353,7 +359,7 @@ class MockDetector(BaseDetector):
 
         cx = (body_x1 + body_x2) / 2
         detections.append(box(cx - 0.025, 0.02, cx + 0.025, body_y1 + 0.12, "telescopic_handle"))
-        detections.append(box(cx - 0.07, body_y1 - 0.02, cx + 0.07, body_y1 + 0.04, "top_handle"))
+        detections.append(box(cx - 0.07, body_y1 - 0.02, cx + 0.07, body_y1 + 0.04, "fixed_handle"))
 
         n_wheels = 2 + rng.randrange(3)
         for i in range(n_wheels):
@@ -375,6 +381,102 @@ class MockDetector(BaseDetector):
 
 
 # ---------------------------------------------------------------------------
+# 两阶段裁剪检测（设计文档 V1.3 4.4）
+# ---------------------------------------------------------------------------
+
+def same_class_nms(
+    detections: list[RawDetection], iou_threshold: float
+) -> list[RawDetection]:
+    """同类目标之间的去重（V1.3 4.4：逆映射回原图后仅对同类做 NMS）。
+
+    用于两阶段/跨裁剪合并：职责解耦模式下两阶段类别不相交，不会出现同一目标
+    被两阶段重复检出；但多个裁剪框的重叠区域可能让二阶段重复检出同一小目标。
+    贪心保留高置信度框，O(n^2) 对检测结果规模足够。
+    """
+    kept: list[RawDetection] = []
+    for det in sorted(detections, key=lambda d: -d.confidence):
+        if any(
+            det.class_id == k.class_id and box_iou(det.bbox, k.bbox) > iou_threshold
+            for k in kept
+        ):
+            continue
+        kept.append(det)
+    return kept
+
+
+class TwoStageDetector(BaseDetector):
+    """两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦，推荐方案）。
+
+    - 一阶段全图推理，仅保留大目标（stage 1：箱体、拉杆、固定提手、绑带）；
+      小目标类别从一阶段输出中过滤。
+    - 按 suitcase_body 框外扩 crop_pad_ratio（10%~20%）裁剪后二阶段推理，
+      仅保留小目标（stage 2：轮子、拉链、标签等），坐标按裁剪偏移逆映射回原图。
+    - 二阶段合并结果做同类 NMS 去重（跨裁剪重叠区域的重复检出）。
+
+    两阶段类别集合不相交（职责解耦），因此不需要跨阶段全局 NMS 兜底。
+    两阶段模式的端到端耗时随裁剪框数量线性增长（V1.3 7.2：延迟目标为
+    单阶段 1,280 基线）。
+    """
+
+    backend = "two-stage"
+
+    def __init__(self, inner: BaseDetector, catalog: ClassCatalog, settings: Settings):
+        super().__init__(catalog, settings)
+        self.inner = inner
+        self.model_version = inner.model_version
+        self.backend = f"two-stage({inner.backend})"
+        self._device = inner.device_name
+        self._imgsz = inner.imgsz
+        self._stage1_ids = frozenset(c.id for c in catalog.classes if c.stage == 1)
+        self._stage2_ids = frozenset(c.id for c in catalog.classes if c.stage == 2)
+        self._body_id = catalog.by_name("suitcase_body").id
+        logger.info(
+            "TwoStageDetector 已启用（内层=%s，外扩比例=%.2f）",
+            inner.backend, settings.crop_pad_ratio,
+        )
+
+    def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
+        total_ms = 0.0
+
+        # 阶段一：全图推理，仅保留大目标（stage 1）
+        stage1_raw, ms1 = self.inner.detect(image)
+        total_ms += ms1
+        stage1 = [d for d in stage1_raw if d.class_id in self._stage1_ids]
+
+        # 阶段二：按主体框外扩裁剪，仅保留小目标（stage 2），坐标逆映射回原图
+        w, h = image.size
+        pad = self.settings.crop_pad_ratio
+        stage2: list[RawDetection] = []
+        for body in (d for d in stage1_raw if d.class_id == self._body_id):
+            x1, y1, x2, y2 = body.bbox
+            bw, bh = max(x2 - x1, 0.0), max(y2 - y1, 0.0)
+            cx1 = max(0, int(round(x1 - bw * pad)))
+            cy1 = max(0, int(round(y1 - bh * pad)))
+            cx2 = min(w, int(round(x2 + bw * pad)))
+            cy2 = min(h, int(round(y2 + bh * pad)))
+            if cx2 - cx1 < 2 or cy2 - cy1 < 2:
+                continue  # 裁剪区域过小（退化检测框），跳过
+            crop = image.crop((cx1, cy1, cx2, cy2))
+            crop_dets, ms2 = self.inner.detect(crop)
+            total_ms += ms2
+            for d in crop_dets:
+                if d.class_id not in self._stage2_ids:
+                    continue
+                bx1, by1, bx2, by2 = d.bbox
+                stage2.append(
+                    RawDetection(
+                        class_id=d.class_id,
+                        confidence=d.confidence,
+                        bbox=(bx1 + cx1, by1 + cy1, bx2 + cx1, by2 + cy1),
+                    )
+                )
+
+        # 跨裁剪同类去重（V1.3 4.4：逆映射回原图后同类 NMS）
+        stage2 = same_class_nms(stage2, self.settings.iou_threshold)
+        return stage1 + stage2, total_ms
+
+
+# ---------------------------------------------------------------------------
 # 工厂与推理流水线
 # ---------------------------------------------------------------------------
 
@@ -392,14 +494,25 @@ def create_detector(settings: Settings, catalog: ClassCatalog) -> BaseDetector:
     if backend == "mock" or (backend == "auto" and weights is None):
         if backend != "mock":
             logger.warning("auto 后端未发现模型文件，回退到 mock")
-        return MockDetector(catalog, settings)
+        return _maybe_wrap_two_stage(MockDetector(catalog, settings), catalog, settings)
 
     suffix = weights.suffix.lower()  # type: ignore[union-attr]
     if backend == "onnx" or (backend == "auto" and suffix == ".onnx"):
-        return OnnxDetector(weights, catalog, settings)  # type: ignore[arg-type]
-    if suffix != ".pt":
+        detector: BaseDetector = OnnxDetector(weights, catalog, settings)  # type: ignore[arg-type]
+    elif suffix != ".pt":
         raise ValueError(f"不支持的模型文件后缀: {weights}")
-    return UltralyticsDetector(weights, catalog, settings)  # type: ignore[arg-type]
+    else:
+        detector = UltralyticsDetector(weights, catalog, settings)  # type: ignore[arg-type]
+    return _maybe_wrap_two_stage(detector, catalog, settings)
+
+
+def _maybe_wrap_two_stage(
+    detector: BaseDetector, catalog: ClassCatalog, settings: Settings
+) -> BaseDetector:
+    """按配置启用两阶段裁剪检测（设计文档 V1.3 4.4，默认关闭）。"""
+    if settings.two_stage:
+        return TwoStageDetector(detector, catalog, settings)
+    return detector
 
 
 def run_inference(
