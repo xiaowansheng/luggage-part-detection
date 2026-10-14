@@ -1,0 +1,127 @@
+"""训练入口：迁移学习训练行李箱部件检测模型（设计文档 6.1 训练流程）。
+
+用法（仓库根目录）：
+    python scripts/train.py --config configs/train.yaml --classes configs/classes.yaml
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from common import build_dataset_yaml, load_yaml, resolve, save_meta  # noqa: E402
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="训练行李箱部件检测模型")
+    parser.add_argument("--config", default="configs/train.yaml")
+    parser.add_argument("--classes", default="configs/classes.yaml")
+    parser.add_argument("--resume", action="store_true", help="从上次中断处继续训练")
+    parser.add_argument(
+        "--allow-random-split",
+        action="store_true",
+        help="文件名无批次前缀时允许随机划分（设计文档 5.3 不推荐，评估可能偏乐观）",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    train_cfg = load_yaml(resolve(args.config))
+    classes_cfg = load_yaml(resolve(args.classes))
+
+    exp = train_cfg["experiment"]["name"]
+    base_weights = train_cfg["experiment"]["base_weights"]
+    model_cfg = train_cfg["model"]
+    tcfg = train_cfg["train"]
+    aug = dict(train_cfg.get("augmentation") or {})
+    out_dir = resolve(train_cfg.get("output", {}).get("dir", "models")) / exp
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. 数据划分 + dataset.yaml（设计文档 6.1 步骤 1~3）
+    data_yaml = build_dataset_yaml(train_cfg, classes_cfg, allow_random_split=args.allow_random_split)
+
+    # 2. 加载 COCO 预训练权重做迁移学习（设计文档 6.1 步骤 4）
+    from ultralytics import YOLO
+
+    try:
+        model = YOLO(base_weights)
+    except Exception as exc:
+        sys.exit(
+            f"加载预训练权重失败: {exc}\n"
+            f"若是下载失败，请手动将 {base_weights} 放到仓库根目录后重试。"
+        )
+
+    device = tcfg.get("device", "auto")
+    device = None if device in ("auto", "") else device
+
+    # 3. 训练（设计文档 6.1 步骤 5：在验证集上调参由 ultralytics 早停/最优权重机制承接）
+    model.train(
+        data=str(data_yaml),
+        epochs=int(tcfg.get("epochs", 100)),
+        imgsz=int(model_cfg.get("imgsz", 1280)),
+        batch=int(tcfg.get("batch", 16)),
+        device=device,
+        workers=int(tcfg.get("workers", 8)),
+        patience=int(tcfg.get("patience", 20)),
+        optimizer=tcfg.get("optimizer", "auto"),
+        lr0=float(tcfg.get("lr0", 0.01)),
+        cache=bool(tcfg.get("cache", False)),
+        project=str(resolve(train_cfg.get("output", {}).get("dir", "models"))),
+        name=exp,
+        exist_ok=True,
+        resume=bool(args.resume),
+        **{k: v for k, v in aug.items() if v is not None},
+    )
+
+    best_path = out_dir / "weights" / "best.pt"
+    if not best_path.exists():
+        sys.exit(f"训练结束但未找到最优权重: {best_path}")
+
+    # 4. 验证集指标（设计文档 6.1 步骤 6~7：保存最佳模型、类别映射、配置与评估报告）
+    best = YOLO(str(best_path))
+    metrics = best.val(data=str(data_yaml), split="val")
+
+    save_meta(
+        best_path,
+        {
+            "version": exp,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "base_weights": base_weights,
+            "variant": model_cfg.get("variant", ""),
+            "imgsz": int(model_cfg.get("imgsz", 1280)),
+            "conf": 0.25,
+            "iou": 0.7,
+            "classes": [{"id": c["id"], "name": c["name"]} for c in classes_cfg["classes"]],
+            "classes_file": args.classes,
+            "metrics_val": {
+                "mAP50": round(float(metrics.box.map50), 4),
+                "mAP50_95": round(float(metrics.box.map), 4),
+            },
+            "weights": {
+                "best": "weights/best.pt",
+                "last": "weights/last.pt" if (out_dir / "weights" / "last.pt").exists() else None,
+            },
+        },
+    )
+
+    # 配置快照随版本入库，保证可复现
+    cfg_dir = out_dir / "configs"
+    cfg_dir.mkdir(exist_ok=True)
+    shutil.copy2(resolve(args.config), cfg_dir / "train.yaml")
+    shutil.copy2(resolve(args.classes), cfg_dir / "classes.yaml")
+
+    print(
+        f"\n[完成] 最佳权重: {best_path}\n"
+        f"        验证集 mAP50={round(float(metrics.box.map50), 4)} "
+        f"mAP50-95={round(float(metrics.box.map), 4)}\n"
+        f"        下一步: python scripts/evaluate.py --split test"
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# 环境与日志
+.env
+*.log
+
+# 数据集（图片与标注不入库）
+datasets/images/*
+datasets/labels/*
+!datasets/images/.gitkeep
+!datasets/labels/.gitkeep
+datasets/*.yaml
+
+# 难例库（含原图，不入库）
+data/
+
+# 模型产物（权重、导出模型不入库，meta 与评估报告入库）
+models/*/weights/
+models/*/dataset.yaml
+/*.pt
+/runs/
+
+# IDE
+.idea/
+.vscode/

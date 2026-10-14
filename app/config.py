@@ -1,0 +1,76 @@
+"""服务配置。
+
+所有配置可用环境变量 `SUITCASE_` 前缀覆盖（也支持 .env 文件），例如：
+
+    SUITCASE_BACKEND=onnx
+    SUITCASE_MODEL_PATH=models/suitcase-parts-v1/weights/model.onnx
+    SUITCASE_CONF_THRESHOLD=0.3
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 仓库根目录：app/config.py 的上一级
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_path(p: str | Path) -> Path:
+    """相对路径优先按 CWD 解析，找不到时回退到仓库根目录。"""
+    path = Path(p)
+    if path.is_absolute():
+        return path
+    cwd_path = Path.cwd() / path
+    if cwd_path.exists():
+        return cwd_path
+    return ROOT / path
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="SUITCASE_", env_file=".env", extra="ignore")
+
+    # ---- 模型与推理 ----
+    # auto：按模型文件后缀选择；找不到模型文件时回退 mock（便于无权重开发联调）
+    backend: Literal["auto", "ultralytics", "onnx", "mock"] = "auto"
+    model_path: str = ""
+    # 留空时依次取模型目录 meta.json 的 version、目录名
+    model_version: str = ""
+    classes_file: str = "configs/classes.yaml"
+    device: str = "auto"  # auto / cpu / cuda / cuda:0
+    conf_threshold: float = 0.25
+    iou_threshold: float = 0.7
+    # 推理分辨率默认 1,280 起步（设计文档 V1.2 4.4/11）
+    inference_image_size: int = 1280
+    # 同时执行推理的图片数上限（设计文档 V1.2 7.4：全局信号量，GPU 建议 1~2）
+    inference_concurrency: int = 2
+    # 部件-箱体几何关联（设计文档 V1.2 4.5：第二版能力，规则先行实现，默认关闭）
+    associate: bool = False
+
+    # ---- 输入规格（设计文档 7.2）----
+    max_upload_mb: float = 20.0
+    max_image_long_side: int = 6000
+    # 超长边时按配置压缩；False 则直接拒绝
+    downscale_oversize: bool = True
+    # 分辨率建议下限（设计文档 7.2：长边 >= 1280），仅告警不拒绝
+    min_image_long_side: int = 1280
+
+    # ---- 难例回流（设计文档 V1.2 5.5：一期触发捕获 + 落盘）----
+    hard_example_capture: bool = True
+    hard_example_dir: str = "data/hard_examples"
+
+    # ---- 批量接口（设计文档 7.1、V1.2 7.4 状态机）----
+    batch_max_images: int = 100
+    batch_max_active_jobs: int = 4
+    # 任务结果保留 24 小时（设计文档 V1.2 7.4）
+    job_ttl_seconds: int = 86400
+    # 任务状态落盘目录：重启后未完成任务置 FAILED（原因：服务重启）
+    batch_state_dir: str = "data/batch_jobs"
+
+    # ---- 其他 ----
+    log_level: str = "INFO"
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return int(self.max_upload_mb * 1024 * 1024)

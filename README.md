@@ -1,0 +1,184 @@
+# 行李箱部件识别系统（纯 RGB）
+
+基于普通彩色图像的行李箱部件目标检测系统：输入 RGB 图片，输出每个部件的类别、
+边界框与置信度。技术方案见 [docs/设计文档.md](docs/设计文档.md)。
+
+- 核心模型：YOLO 目标检测（ultralytics 训练，ONNX Runtime 部署）
+- 服务框架：Python + FastAPI
+- 类别体系：12 类（箱体结构 8 类 + 附属物品 4 类），首批落地 7 类，
+  定义见 `configs/classes.yaml`
+
+## 目录结构
+
+```
+├── configs/
+│   ├── classes.yaml          # 类别体系（权威类别 ID/名称/颜色/标注规则）
+│   └── train.yaml            # 训练与评估配置
+├── datasets/
+│   ├── images/               # 原始图片（扁平放入，train.py 按批次自动划分）
+│   └── labels/               # YOLO TXT 标注
+├── models/<版本>/
+│   ├── weights/best.pt       # 训练产物（不入库）
+│   ├── weights/model.onnx    # 导出模型（不入库）
+│   ├── meta.json             # 版本、类别映射、指标快照
+│   └── eval_test.md          # 评估报告
+├── scripts/
+│   ├── train.py              # 训练（数据划分 -> 迁移学习 -> meta.json）
+│   ├── evaluate.py           # 独立测试集评估（整体+分类别指标，对照目标线）
+│   └── export_model.py       # 导出 ONNX 并自检
+├── app/                      # FastAPI 推理服务
+│   ├── main.py               # 应用入口（统一错误结构、request_id 中间件）
+│   ├── api/detect.py         # 单图 / 批量 / health / model info 路由
+│   ├── services/detector.py  # ultralytics / onnx / mock 三种检测后端 + 推理流水线
+│   ├── services/batch.py     # 批量异步任务（状态机、落盘、重启恢复、并发限制）
+│   ├── services/association.py    # 部件-箱体几何关联（V1.2 4.5）
+│   ├── services/hard_examples.py  # 难例触发捕获与落盘（V1.2 5.5）
+│   ├── schemas/detection.py  # 接口数据模型
+│   └── utils/                # 图像校验、EXIF、letterbox 坐标还原、可视化、模型 meta
+├── data/                     # 运行期产物（难例库 data/hard_examples、批量任务状态 data/batch_jobs，不入库）
+└── tests/                    # pytest（无需模型权重即可运行）
+```
+
+## 快速开始
+
+### 安装
+
+```bash
+# 推理服务
+pip install -r requirements.txt
+# 训练/评估/导出（含 ultralytics、onnxruntime）
+pip install -r requirements-train.txt
+# 开发与测试
+pip install -r requirements-dev.txt
+```
+
+### 启动推理服务
+
+```bash
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+未找到模型文件时自动回退 **mock 后端**（确定性假检测），便于无权重时联调接口；
+Swagger 文档：http://127.0.0.1:8000/docs
+
+### 训练自己的模型
+
+```bash
+# 1. 放数据：图片入 datasets/images/，YOLO TXT 标注入 datasets/labels/
+#    文件名按拍摄批次命名（如 batch01_img0001.jpg），划分时会按批次分组，
+#    避免相似帧泄漏到测试集；无批次前缀时脚本会退出并提示，
+#    确认数据无相邻帧问题后可加 --allow-random-split
+# 2. 训练（首次自动下载 COCO 预训练权重）
+python scripts/train.py
+# 3. 独立测试集评估（整体与分类别 P/R/AP、每张图平均耗时，
+#    对照 configs/train.yaml 中的目标线）
+python scripts/evaluate.py --split test
+# 4. 导出 ONNX（CPU 部署）
+python scripts/export_model.py
+```
+
+训练产物在 `models/suitcase-parts-v1/`；服务端 `auto` 后端会自动发现
+`models/*/weights/` 下的 `model.onnx` / `best.pt`（优先 ONNX，取最新版本）。
+
+## 接口
+
+| 接口 | 功能 |
+| --- | --- |
+| `POST /api/v1/detect` | 单图识别，同步返回；`?visualize=true` 附带标注图 base64 |
+| `POST /api/v1/detect/batch` | 批量任务（单次 ≤ 100 张），返回 `job_id` |
+| `GET /api/v1/detect/batch/{job_id}` | 查询批量任务进度与逐图结果 |
+| `GET /api/v1/health` | 健康检查 |
+| `GET /api/v1/model/info` | 模型版本、类别体系、运行配置 |
+
+```bash
+curl -X POST "http://127.0.0.1:8000/api/v1/detect?visualize=true" \
+     -H "X-Request-ID: req-demo-001" -F "file=@suitcase.jpg"
+```
+
+响应统一为 `{code, message, data}`；`code` 与 HTTP 状态码语义一致：
+
+| 状态码 | 场景 |
+| --- | --- |
+| 413 | 文件超过大小上限（默认 20 MB）或长边超限且未开启压缩 |
+| 415 | 非 JPEG / PNG 格式 |
+| 422 | 图片解码失败 / 请求参数校验失败 |
+| 429 | 并发批量任务达到上限 |
+
+`data.detections[]` 字段：`suitcase_id`（部件-箱体关联占位，第一版恒为 0）、
+`class_id` / `class_name`、`confidence`、`bbox = [x1, y1, x2, y2]`（原图像素坐标）。
+`data` 层级另有 `inference_time_ms`（纯模型推理耗时）与 `total_time_ms`（服务端
+整段处理耗时：校验、解码、预处理、推理、后处理与结果构建，对应设计文档 7.2
+端到端口径；网络传输与序列化需在客户端/网关侧另测）。完整字段见 Swagger 文档。
+
+### 环境变量（前缀 `SUITCASE_`）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `SUITCASE_BACKEND` | `auto` | `auto` / `ultralytics` / `onnx` / `mock` |
+| `SUITCASE_MODEL_PATH` | 空 | 显式指定权重；空则自动发现 |
+| `SUITCASE_MODEL_VERSION` | 空 | 覆盖版本名；空则取 meta.json / 目录名 |
+| `SUITCASE_DEVICE` | `auto` | `cpu` / `cuda` / `cuda:0` |
+| `SUITCASE_CONF_THRESHOLD` | `0.25` | 置信度阈值（不同业务用途可分开配置） |
+| `SUITCASE_IOU_THRESHOLD` | `0.7` | NMS IoU 阈值 |
+| `SUITCASE_INFERENCE_IMAGE_SIZE` | `1280` | 推理分辨率（V1.2 4.4：1280 起步） |
+| `SUITCASE_INFERENCE_CONCURRENCY` | `2` | 同时推理图片数上限（V1.2 7.4 信号量，GPU 建议 1~2） |
+| `SUITCASE_ASSOCIATE` | `false` | 部件-箱体几何关联（V1.2 4.5，默认关闭=第一版语义） |
+| `SUITCASE_HARD_EXAMPLE_CAPTURE` | `true` | 难例触发捕获落盘（V1.2 5.5 一期） |
+| `SUITCASE_HARD_EXAMPLE_DIR` | `data/hard_examples` | 难例库目录 |
+| `SUITCASE_CLASSES_FILE` | `configs/classes.yaml` | 类别体系配置路径 |
+| `SUITCASE_MAX_UPLOAD_MB` | `20` | 单图大小上限 |
+| `SUITCASE_MAX_IMAGE_LONG_SIDE` | `6000` | 长边上限；超出按 `SUITCASE_DOWNSCALE_OVERSIZE` 压缩或拒绝 |
+| `SUITCASE_DOWNSCALE_OVERSIZE` | `true` | 超长边时压缩（false 则 413 拒绝） |
+| `SUITCASE_MIN_IMAGE_LONG_SIDE` | `1280` | 长边建议下限，仅告警不拒绝（设计文档 7.2） |
+| `SUITCASE_BATCH_MAX_IMAGES` | `100` | 单次批量上限 |
+| `SUITCASE_BATCH_MAX_ACTIVE_JOBS` | `4` | 并发批量任务上限（超出 429） |
+| `SUITCASE_JOB_TTL_SECONDS` | `86400` | 批量任务结果保留时长（V1.2 7.4：24 小时） |
+| `SUITCASE_BATCH_STATE_DIR` | `data/batch_jobs` | 批量任务状态落盘目录（重启恢复用） |
+| `SUITCASE_LOG_LEVEL` | `INFO` | 日志级别 |
+
+## 部件-箱体关联（V1.2 4.5，默认关闭）
+
+开启 `SUITCASE_ASSOCIATE=true` 后，检测结果按几何规则填充 `suitcase_id`：
+仅置信度 ≥ 0.5 的 `suitcase_body` 参与关联并按 x 从左到右编号 1~N；部件按
+中心点包含、交集 IoU、离散兜底三级规则归属；无法裁决输出 `-1`。关闭时恒为
+`0`（第一版默认语义），接口无破坏性变更。
+
+## 难例回流（V1.2 5.5，一期：捕获 + 落盘）
+
+推理服务内置难例触发捕获：置信度落在 [0.30, 0.50) 的边缘样本、
+`top_handle` 与 `telescopic_handle` 框 IoU > 0.8、单个箱体内轮子数 > 8 等
+结构冲突。命中的原图与检测元数据（request_id、触发原因与涉及类别）按
+「触发原因 / 涉及类别」两级分桶写入难例库 `data/hard_examples/`，供人工
+抽样复核与增量训练（二期机制）。落盘失败仅记日志，不影响接口响应；含
+个人信息的样本入库前应按设计文档 5.4 处理。
+
+## 测试
+
+```bash
+python -m pytest tests/ -q
+```
+
+覆盖：图片校验（413/415/422、EXIF 方向、超长边压缩）、letterbox 坐标还原
+（往返一致性）、NMS、mock 检测器确定性、ONNX 后处理（手工构造 ONNX 模型端到端
+验证坐标/置信度/NMS）、部件-箱体关联规则（V1.2 4.5 各裁决分支）、难例触发
+捕获与两级分桶落盘、API 单图与批量全流程（含 request_id 透传、并发 429、
+状态机大写枚举、重启后未完成任务置 FAILED）。
+
+## 部署要点（对应设计文档第 8 节）
+
+- 开发/基线：NVIDIA GPU + PyTorch（`SUITCASE_BACKEND=ultralytics`）
+- 生产 CPU：导出 ONNX 后 `SUITCASE_BACKEND=onnx`（自定义 letterbox/NMS/坐标
+  还原已与 ultralytics 原生实现对齐验证）
+- 并发防护（V1.2 7.4）：全局推理信号量限制同时推理图片数，防并发大图
+  解码/推理造成内存/显存峰值；单图接口在线程池执行解码与推理
+- 批量任务状态机（V1.2 7.4）：`PENDING -> PROCESSING -> SUCCESS | FAILED`，
+  逐图失败记入结果清单；任务状态落盘到 `data/batch_jobs/`，服务重启后
+  未完成任务统一置为 `FAILED`（原因：服务重启），客户端凭 job_id 重提；
+  已结束任务保留 24 小时后自动清理
+- 高吞吐低延迟：后续可按设计文档引入动态批处理、TensorRT 或任务队列
+- POC 阶段无鉴权，生产化前需增加 API Key / 网关（设计文档 7.2）
+
+## 数据合规提醒（设计文档 5.4）
+
+真实场景图片可能含人脸、行李牌个人信息，入库前需做脱敏并限制访问范围；
+训练数据优先自采与业务系统图片，第三方素材需确认授权。

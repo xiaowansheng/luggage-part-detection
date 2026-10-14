@@ -1,0 +1,5 @@
+# 训练/评估/导出额外依赖
+-r requirements.txt
+ultralytics>=8.2
+onnx>=1.15
+onnxruntime>=1.17

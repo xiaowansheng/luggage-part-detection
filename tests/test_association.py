@@ -1,0 +1,94 @@
+"""部件-箱体几何关联规则测试（设计文档 V1.2 4.5）。"""
+from __future__ import annotations
+
+import pytest
+
+from app.services.association import (
+    assign_suitcase_ids,
+    box_iou,
+    point_box_distance,
+    point_inside,
+)
+from app.services.detector import RawDetection
+from app.utils.classes import load_class_catalog
+
+
+@pytest.fixture(scope="module")
+def catalog():
+    return load_class_catalog("configs/classes.yaml")
+
+
+def _det(class_id, conf, bbox, suitcase_id=0):
+    return RawDetection(class_id=class_id, confidence=conf, bbox=bbox, suitcase_id=suitcase_id)
+
+
+class TestGeometryHelpers:
+    def test_box_iou(self):
+        assert box_iou((0, 0, 10, 10), (0, 0, 10, 10)) == pytest.approx(1.0)
+        assert box_iou((0, 0, 10, 10), (20, 20, 30, 30)) == 0.0
+        assert box_iou((0, 0, 10, 10), (5, 0, 15, 10)) == pytest.approx(5 / 15)
+
+    def test_point_helpers(self):
+        assert point_inside(5, 5, (0, 0, 10, 10))
+        assert not point_inside(15, 5, (0, 0, 10, 10))
+        assert point_box_distance(5, 5, (0, 0, 10, 10)) == 0.0
+        assert point_box_distance(13, 5, (0, 0, 10, 10)) == pytest.approx(3.0)
+
+
+class TestAssociationRules:
+    def test_rule1_no_qualified_body(self, catalog):
+        body = _det(catalog.by_name("suitcase_body").id, 0.3, (0, 0, 100, 100))
+        wheel = _det(catalog.by_name("wheel").id, 0.9, (10, 10, 20, 20))
+        assign_suitcase_ids([body, wheel], catalog.by_name("suitcase_body").id)
+        assert wheel.suitcase_id == -1
+        assert body.suitcase_id == -1  # 未达标主体归属未知
+
+    def test_rule2_unique_containment_and_numbering(self, catalog):
+        body_id = catalog.by_name("suitcase_body").id
+        wheel_id = catalog.by_name("wheel").id
+        # 两个箱体，右边的 x 更大但先出现：编号必须按 x 排序（规则 5）
+        body_r = _det(body_id, 0.9, (500, 0, 600, 100))
+        body_l = _det(body_id, 0.9, (0, 0, 100, 100))
+        wheel_in_l = _det(wheel_id, 0.8, (40, 40, 60, 60))
+        wheel_in_r = _det(wheel_id, 0.8, (540, 40, 560, 60))
+        assign_suitcase_ids([body_r, body_l, wheel_in_l, wheel_in_r], body_id)
+        assert body_l.suitcase_id == 1 and body_r.suitcase_id == 2
+        assert wheel_in_l.suitcase_id == 1 and wheel_in_r.suitcase_id == 2
+
+    def test_rule3_intersection_iou_then_tie(self, catalog):
+        body_id = catalog.by_name("suitcase_body").id
+        wheel_id = catalog.by_name("wheel").id
+        # 两个重叠箱体，部件中心落在交集内，与左侧箱体重叠更大
+        body_a = _det(body_id, 0.9, (0, 0, 100, 100))
+        body_b = _det(body_id, 0.9, (60, 0, 160, 100))
+        part = _det(wheel_id, 0.8, (20, 40, 70, 60))  # 中心 (45,50) 在两者内
+        assign_suitcase_ids([body_a, body_b, part], body_id)
+        assert part.suitcase_id == body_a.suitcase_id  # IoU 更大者
+
+        # 平局场景：部件与两箱 IoU 接近，取边缘距离最近的箱体
+        body_c = _det(body_id, 0.9, (0, 0, 100, 100))
+        body_d = _det(body_id, 0.9, (0, 60, 100, 160))
+        part2 = _det(wheel_id, 0.8, (40, 70, 60, 90))  # 中心 (50,80)
+        assign_suitcase_ids([body_c, body_d, part2], body_id)
+        # 两箱 IoU 相同（对称），取边缘更近者：part2 在两者内距离均为 0，取编号较小者
+        assert part2.suitcase_id in (body_c.suitcase_id, body_d.suitcase_id)
+
+    def test_rule4_outside_fallback(self, catalog):
+        body_id = catalog.by_name("suitcase_body").id
+        strap_id = catalog.by_name("strap").id
+        body = _det(body_id, 0.9, (0, 0, 100, 100))
+        # 中心在箱体外但框与箱体相交
+        strap = _det(strap_id, 0.8, (90, 40, 150, 60))
+        assign_suitcase_ids([body, strap], body_id)
+        assert strap.suitcase_id == 1
+
+        # 完全不相交：IoU 全 0 -> -1
+        far = _det(strap_id, 0.8, (500, 500, 600, 600))
+        assign_suitcase_ids([body, far], body_id)
+        assert far.suitcase_id == -1
+
+    def test_default_off_keeps_zero(self):
+        # 未启用关联时流水线不调用 assign，suitcase_id 保持 0 —— 由 run_inference 保证，
+        # 这里验证 RawDetection 默认值
+        d = RawDetection(class_id=0, confidence=0.9, bbox=(0, 0, 1, 1))
+        assert d.suitcase_id == 0
