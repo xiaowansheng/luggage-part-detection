@@ -66,6 +66,9 @@ Swagger 文档：http://127.0.0.1:8000/docs
 
 ### 训练自己的模型
 
+端到端实操手册（环境准备 → 数据采集与标注 → 训练与调参 → 评估解读 → 导出与上线 → 常见问题）
+见 [docs/训练指南.md](docs/训练指南.md)，速查如下：
+
 ```bash
 # 1. 放数据：图片入 datasets/images/，YOLO TXT 标注入 datasets/labels/
 #    文件名按拍摄批次命名（如 batch01_img0001.jpg），划分时会按批次分组，
