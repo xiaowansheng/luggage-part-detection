@@ -116,8 +116,8 @@ Swagger 文档：http://127.0.0.1:8000/docs
 #    文件名按拍摄批次命名（如 batch01_img0001.jpg），划分时会按批次分组，
 #    避免相似帧泄漏到测试集；无批次前缀时脚本会退出并提示，
 #    确认数据无相邻帧问题后可加 --allow-random-split
-# 2. 训练（首次自动从 GitHub Releases 下载 COCO 预训练权重 yolo26n.pt 到仓库根目录；
-#    离线或下载失败的下载地址、镜像与校验方式见 docs/训练指南.md 1.3）
+# 2. 训练（COCO 预训练权重 yolo26n.pt 已随仓库内置在根目录，无需下载；
+#    换规模或权重损坏时的下载地址、镜像与校验见 docs/训练指南.md 1.3）
 python scripts/train.py
 # 3. 独立测试集评估（整体与分类别 P/R/AP、每张图平均耗时，
 #    对照 configs/train.yaml 中的目标线）
@@ -222,7 +222,7 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 ## 模型与导出头（YOLO26 双头）
 
 训练与部署使用 **YOLO26**（ultralytics >= 8.4，v8.4.0 起提供），预训练权重
-`yolo26n.pt`（下载地址、国内镜像与校验方式见
+`yolo26n.pt` 已随仓库内置在根目录（其他规模的下载地址、国内镜像与校验方式见
 [docs/训练指南.md 1.3](docs/训练指南.md)）。相对上一代，它移除了 DFL、内置 ProgLoss + STAL 小目标感知标签分配
 （对 `wheel`、`luggage_tag` 等 stage 2 小目标更友好），并提供原生
 端到端推理。

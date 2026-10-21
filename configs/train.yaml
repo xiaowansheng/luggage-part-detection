@@ -3,7 +3,7 @@
 
 experiment:
   name: suitcase-parts-v1
-  # COCO 预训练权重（迁移学习，设计文档 6.1），首次运行自动下载
+  # COCO 预训练权重（迁移学习，设计文档 6.1）；仓库根目录已内置一份，缺失时脚本自动下载
   # 手动下载地址（改成对应文件名即可换规模）：
   #   https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
   # 国内镜像与校验方式见 docs/训练指南.md 1.3；权重放仓库根目录

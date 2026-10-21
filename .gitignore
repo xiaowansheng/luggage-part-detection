@@ -24,7 +24,12 @@ data/
 # 模型产物（权重、导出模型不入库，meta 与评估报告入库）
 models/*/weights/
 models/*/dataset.yaml
+# 权重直接放在 models/ 根下时上面两条都不匹配，会漏网
+models/*.pt
+# 根目录权重默认不入库
 /*.pt
+# 例外：COCO 预训练权重随仓库分发，clone 后无需重新下载
+!/yolo26n.pt
 /runs/
 
 # IDE
