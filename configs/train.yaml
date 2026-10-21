@@ -4,13 +4,25 @@
 experiment:
   name: suitcase-parts-v1
   # COCO 预训练权重（迁移学习，设计文档 6.1），首次运行自动下载
-  base_weights: yolov8n.pt
+  # YOLO26 需 ultralytics >= 8.4（见 requirements-train.txt）；
+  # YOLOv8 权重与 YOLO26 结构不兼容，二者不能互相加载，换版本必须重训
+  base_weights: yolo26n.pt
 
 model:
-  # 轻量 n / 中等 s / 更大 m；具体版本以实测选定（设计文档 4.2）
-  variant: yolov8n
+  # YOLO26：n / s / m / l / x；具体版本以实测选定（设计文档 4.2）
+  # 注意 YOLO26 是双检测头架构（one-to-many + one-to-one），训练时两个头都会训练，
+  # 因此导出侧换头不需要重训，见下方 export.head
+  variant: yolo26n
   # 输入分辨率：默认 1,280 起步（设计文档 V1.2 4.4：小目标检出不足时评估两阶段裁剪检测）
   imgsz: 1280
+
+export:
+  # ONNX 导出头（仅对 YOLO26 等双头模型生效；YOLOv8 无此开关，导出脚本会自动忽略）
+  # one-to-many（默认）：输出 (N, 4+nc, 8400)，需 NMS；精度略高于端到端头，
+  #   服务端解码链路与 YOLOv8 完全一致，OnnxDetector 无需特殊处理
+  # end-to-end：输出 (N, 300, 6) = [x1, y1, x2, y2, conf, cls]，原生无 NMS，
+  #   延迟更稳；但每图硬上限 300 个检测（两阶段裁剪场景需注意小目标数量）
+  head: one-to-many
 
 train:
   epochs: 100

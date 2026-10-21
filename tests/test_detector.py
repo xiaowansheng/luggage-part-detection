@@ -1,6 +1,8 @@
 """检测后端单元测试：mock 确定性、NMS、ONNX 后处理链路、推理流水线、两阶段检测。"""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -141,6 +143,7 @@ class TestOnnxPostprocess:
         settings = Settings(backend="onnx", conf_threshold=0.5, iou_threshold=0.5)
         detector = OnnxDetector(weights, catalog, settings)
         assert detector.imgsz == 64
+        assert detector.head_layout == "anchor"  # one-to-many 头：仍走 NMS 链路
 
         # 128x96：letterbox 到 64x64 时 scale=0.5，pad_x=0，pad_y=8
         img = Image.new("RGB", (128, 96), (128, 128, 128))
@@ -153,6 +156,88 @@ class TestOnnxPostprocess:
         assert d0.confidence == pytest.approx(0.9)
         assert [round(v, 1) for v in d0.bbox] == [54.0, 38.0, 74.0, 58.0]
         assert catalog.names[1] in by_name
+
+    def _make_fake_end2end_onnx(self, tmp_path, max_det: int = 300):
+        """构造 YOLO26 one-to-one（端到端）头的假模型：输出 (1, 300, 6)。"""
+        import onnx
+        from onnx import TensorProto, helper
+
+        preds = np.zeros((1, max_det, 6), dtype=np.float32)
+        # row0: cls0 conf .9，letterbox 空间 (27,27)-(37,37)
+        preds[0, 0] = [27, 27, 37, 37, 0.9, 0]
+        # row1: 与 row0 同类高重叠 conf .85——端到端头已自行去重，服务端不再二次 NMS
+        preds[0, 1] = [28, 28, 38, 38, 0.85, 0]
+        # row2: 低于置信度阈值
+        preds[0, 2] = [5, 5, 15, 15, 0.3, 1]
+        # row3: 类别 id 超出类别体系（模型类别多于 classes.yaml）
+        preds[0, 3] = [5, 40, 15, 50, 0.7, 99]
+
+        out_vi = helper.make_tensor_value_info(
+            "output0", TensorProto.FLOAT, [1, max_det, 6]
+        )
+        in_vi = helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 64, 64])
+        node = helper.make_node(
+            "Constant",
+            [],
+            ["output0"],
+            value=helper.make_tensor(
+                "preds", TensorProto.FLOAT, preds.shape, preds.flatten().tolist()
+            ),
+        )
+        graph = helper.make_graph([node], "fake_yolo26_e2e", [in_vi], [out_vi])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        model.ir_version = 8
+        path = tmp_path / "fake_e2e.onnx"
+        onnx.save(model, path)
+        return path
+
+    def test_end2end_head_detected_from_shape(self, tmp_path, catalog):
+        """(1, 300, 6) 输出必须识别为端到端头，不能把 300 误算成类别数（296）。"""
+        from app.services.detector import OnnxDetector
+
+        weights = self._make_fake_end2end_onnx(tmp_path)
+        detector = OnnxDetector(weights, catalog, Settings(backend="onnx", conf_threshold=0.5))
+        assert detector.head_layout == "end2end"
+        assert detector.num_classes == len(catalog.classes)
+
+    def test_stale_meta_does_not_override_shape(self, tmp_path, catalog):
+        """meta.json 与输出形状冲突时以形状为准（手改 ONNX 未同步 meta 的场景）。"""
+        from app.services.detector import OnnxDetector
+
+        version_dir = tmp_path / "suitcase-parts-v1"
+        weights_dir = version_dir / "weights"
+        weights_dir.mkdir(parents=True)
+        weights = weights_dir / "model.onnx"
+        self._make_fake_end2end_onnx(tmp_path).replace(weights)
+        # meta 故意写成 one-to-many，但模型实际是 (1, 300, 6) 端到端头
+        (version_dir / "meta.json").write_text(
+            json.dumps({"version": "suitcase-parts-v1", "onnx": {"head": "one-to-many"}}),
+            encoding="utf-8",
+        )
+
+        detector = OnnxDetector(weights, catalog, Settings(backend="onnx"))
+        assert detector.head_layout == "end2end"  # 形状是事实，meta 只做核对
+        assert detector.model_version == "suitcase-parts-v1"
+
+    def test_end2end_decode(self, tmp_path, catalog):
+        """端到端解码：阈值过滤、越界类别丢弃、坐标还原、按置信度降序、跳过 NMS。"""
+        from app.services.detector import OnnxDetector
+
+        weights = self._make_fake_end2end_onnx(tmp_path)
+        settings = Settings(backend="onnx", conf_threshold=0.5, iou_threshold=0.5)
+        detector = OnnxDetector(weights, catalog, settings)
+
+        img = Image.new("RGB", (128, 96), (128, 128, 128))
+        detections, _ = detector.detect(img)
+
+        # row1 与 row0 同类高重叠仍保留（无 NMS）；row2 低置信、row3 类别越界均被丢弃
+        assert len(detections) == 2
+        assert detections[0].class_id == 0
+        assert detections[0].confidence == pytest.approx(0.9)
+        assert [round(v, 1) for v in detections[0].bbox] == [54.0, 38.0, 74.0, 58.0]
+        assert detections[1].confidence == pytest.approx(0.85)
+        confs = [d.confidence for d in detections]
+        assert confs == sorted(confs, reverse=True)
 
 
 class TestRunInference:

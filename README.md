@@ -3,7 +3,7 @@
 基于普通彩色图像的行李箱部件目标检测系统：输入 RGB 图片，输出每个部件的类别、
 边界框与置信度。技术方案见 [docs/设计文档.md](docs/设计文档.md)。
 
-- 核心模型：YOLO 目标检测（ultralytics 训练，ONNX Runtime 部署）
+- 核心模型：YOLO26n 目标检测（ultralytics >= 8.4 训练，ONNX Runtime 部署）
 - 服务框架：Python + FastAPI
 - 类别体系（V1.4）：12 类（箱体结构 8 类 + 附属物品 4 类），首轮全量标注 12 类、
   一期上线考核核心 5 类（`suitcase_body`、`telescopic_handle`、`fixed_handle`、
@@ -27,7 +27,7 @@
 ├── scripts/
 │   ├── train.py              # 训练（数据划分 -> 迁移学习 -> meta.json）
 │   ├── evaluate.py           # 独立测试集评估（整体+分类别指标，对照目标线）
-│   └── export_model.py       # 导出 ONNX 并自检
+│   └── export_model.py       # 导出 ONNX 并自检（可选 one-to-many / end-to-end 双头）
 ├── app/                      # FastAPI 推理服务
 │   ├── main.py               # 应用入口（统一错误结构、request_id 中间件）
 │   ├── api/detect.py         # 单图（文件流/Base64）/ 批量（URL 列表）/ health / model info 路由
@@ -79,7 +79,7 @@ python scripts/train.py
 # 3. 独立测试集评估（整体与分类别 P/R/AP、每张图平均耗时，
 #    对照 configs/train.yaml 中的目标线）
 python scripts/evaluate.py --split test
-# 4. 导出 ONNX（CPU 部署）
+# 4. 导出 ONNX（CPU 部署；--head end-to-end 可导出无 NMS 端到端头）
 python scripts/export_model.py
 ```
 
@@ -176,6 +176,34 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 出现同一目标被两阶段重复检出。注意两阶段模式的端到端耗时随裁剪框数量线性
 增长（V1.3 7.2：P95 延迟目标为单阶段 1,280 分辨率基线）。
 
+## 模型与导出头（YOLO26 双头）
+
+训练与部署使用 **YOLO26**（ultralytics >= 8.4，v8.4.0 起提供），预训练权重
+`yolo26n.pt`。相对上一代，它移除了 DFL、内置 ProgLoss + STAL 小目标感知标签分配
+（对 `wheel`、`luggage_tag`、`zipper_pull` 等 stage 2 小目标更友好），并提供原生
+端到端推理。
+
+YOLO26 是双检测头架构：one-to-many 与 one-to-one 两个头**训练时都会训练**，因此
+换导出头不需要重训，只影响部署形态。
+
+| 导出头 | 输出形状 | 后处理 | 适用 |
+| --- | --- | --- | --- |
+| `one-to-many`（默认） | `(N, 4+nc, 8400)` | 需 NMS | 精度略高；服务端解码与 YOLOv8 完全一致 |
+| `end-to-end` | `(N, 300, 6)` = `[x1, y1, x2, y2, conf, cls]` | 无需 NMS | 延迟更稳、CPU 更快；每图硬上限 300 个检测 |
+
+切换方式：改 `configs/train.yaml` 的 `export.head`，或导出时用 `--head end-to-end`
+临时覆盖。`export_model.py` 会把导出头写进 `meta.json` 的 `onnx.head` 并校验输出
+形状；服务端 `OnnxDetector` 以 ONNX 图的实际输出形状为主判据（`meta.json` 只做核对，
+冲突时告警并以形状为准，防止手改权重后 meta 过期导致静默错解），两种布局都能解码
+（端到端分支跳过 NMS，只做阈值过滤、坐标还原与类别越界丢弃）。
+
+两点注意：
+
+- 端到端头每图最多 300 个检测。两阶段裁剪模式下二阶段小目标密集时可能触及上限，
+  服务端在饱和时会打 warning；精度敏感场景优先用 `one-to-many`。
+- YOLO26 与 YOLOv8 权重结构不兼容，**不能互相加载**，换系列必须重训；YOLOv8 也没有
+  `nms` 导出开关，`--head end-to-end` 仅对双头模型有效。
+
 ## 难例回流（V1.2 5.5，一期：捕获 + 落盘）
 
 推理服务内置难例触发捕获：置信度落在 [0.30, 0.50) 的边缘样本、
@@ -205,7 +233,8 @@ PARTIAL_SUCCESS、request_id 透传、并发 429、状态机大写枚举、重�
 
 - 开发/基线：NVIDIA GPU + PyTorch（`SUITCASE_BACKEND=ultralytics`）
 - 生产 CPU：导出 ONNX 后 `SUITCASE_BACKEND=onnx`（自定义 letterbox/NMS/坐标
-  还原已与 ultralytics 原生实现对齐验证）
+  还原已与 ultralytics 原生实现对齐验证）；YOLO26 端到端头可省去 NMS，
+  CPU 上推理更快、延迟更稳（见上文「模型与导出头」一节）
 - 并发防护（V1.2 7.4）：全局推理信号量限制同时推理图片数，防并发大图
   解码/推理造成内存/显存峰值；单图接口在线程池执行解码与推理
 - 批量任务状态机（V1.3 7.4）：`PENDING -> PROCESSING -> SUCCESS |

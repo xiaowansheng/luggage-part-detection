@@ -3,7 +3,8 @@
 提供三种后端：
 - UltralyticsDetector：加载 .pt 权重，训练与基线验证阶段优先（设计文档 8）。
 - OnnxDetector：加载 ONNX Runtime，CPU/部署场景；自行实现 letterbox 预处理、
-  置信度过滤、NMS 与坐标还原，对应设计文档 7.3 的 1~6 步。
+  置信度过滤、NMS 与坐标还原，对应设计文档 7.3 的 1~6 步。同时支持 YOLO26 双头的
+  两种导出布局：one-to-many（锚点输出，需 NMS）与 one-to-one（端到端，无 NMS）。
 - MockDetector：无模型文件时的确定性假检测，用于接口开发与测试。
 """
 from __future__ import annotations
@@ -37,6 +38,9 @@ from app.utils.model_meta import load_meta, resolve_version
 from app.utils.visualization import DrawItem, draw_detections
 
 logger = logging.getLogger(__name__)
+
+# YOLO26 端到端（one-to-one）头每图检测数硬上限：输出张量固定为 (N, 300, 6)
+_END2END_MAX_DET = 300
 
 
 @dataclass
@@ -226,6 +230,21 @@ def multiclass_nms(
     return keep[:max_det]
 
 
+def _looks_end2end(output_shape) -> bool:
+    """形状启发式：识别 (N, 300, 6) 端到端输出（YOLO26 one-to-one 头）。
+
+    端到端头每图输出上限 300 个检测、最后一维固定 6（x1,y1,x2,y2,conf,cls）；
+    one-to-many 头是 (N, 4+nc, anchors)，最后一维是锚点数（1,280 输入时 25,600），
+    不会与 6 混淆。输出形状是 ONNX 图本身的事实，故作为主判据。
+    """
+    if len(output_shape) != 3:
+        return False
+    last, second = output_shape[2], output_shape[1]
+    if not isinstance(last, int) or last != 6:
+        return False
+    return not isinstance(second, int) or 0 < second <= _END2END_MAX_DET
+
+
 class OnnxDetector(BaseDetector):
     backend = "onnx"
 
@@ -250,21 +269,40 @@ class OnnxDetector(BaseDetector):
         )
 
         output_shape = self.session.get_outputs()[0].shape
-        if len(output_shape) == 2 and isinstance(output_shape[1], int) and output_shape[1] > 4:
-            num_classes = output_shape[1] - 4
-        elif len(output_shape) == 3 and isinstance(output_shape[1], int) and output_shape[1] > 4:
-            num_classes = output_shape[1] - 4
-        else:
-            num_classes = len(catalog.classes)
-        if num_classes != len(catalog.classes):
+        # 输出形状是 ONNX 图本身的事实，作为主判据；meta.json 的 onnx.head 只用于核对，
+        # 冲突时以形状为准并告警（典型场景：手工替换 ONNX 文件但 meta 未同步）
+        self.head_layout = "end2end" if _looks_end2end(output_shape) else "anchor"
+        head_hint = str((meta.get("onnx") or {}).get("head") or "")
+        meta_head = {"one-to-many": "anchor", "end-to-end": "end2end"}.get(head_hint, "")
+        if meta_head and meta_head != self.head_layout:
             logger.warning(
-                "ONNX 输出类别数 %d 与类别体系 %d 不一致，按输出通道数截断/忽略",
-                num_classes, len(catalog.classes),
+                "meta.json 记录导出头为 %s，但模型输出 %s 实际为 %s，按实际形状解码",
+                head_hint, list(output_shape), self.head_layout,
             )
-        self.num_classes = min(num_classes, len(catalog.classes))
+
+        if self.head_layout == "end2end":
+            # 端到端头 6 列里没有类别通道，类别数只能由类别体系决定
+            self.num_classes = len(catalog.classes)
+            logger.info(
+                "OnnxDetector 检测到端到端（无 NMS）输出 %s，类别数取类别体系 %d",
+                list(output_shape), self.num_classes,
+            )
+        else:
+            # 锚点头：通道数 = 4 + 类别数（动态 batch 时为符号维度，回退类别体系）
+            num_channels = output_shape[1] if len(output_shape) in (2, 3) else None
+            if isinstance(num_channels, int) and num_channels > 4:
+                num_classes = num_channels - 4
+            else:
+                num_classes = len(catalog.classes)
+            if num_classes != len(catalog.classes):
+                logger.warning(
+                    "ONNX 输出类别数 %d 与类别体系 %d 不一致，按输出通道数截断/忽略",
+                    num_classes, len(catalog.classes),
+                )
+            self.num_classes = min(num_classes, len(catalog.classes))
         logger.info(
-            "OnnxDetector 已加载 %s (version=%s, imgsz=%d, device=%s)",
-            weights, self.model_version, self._imgsz, self._device,
+            "OnnxDetector 已加载 %s (version=%s, imgsz=%d, device=%s, head=%s)",
+            weights, self.model_version, self._imgsz, self._device, self.head_layout,
         )
 
     def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
@@ -276,10 +314,13 @@ class OnnxDetector(BaseDetector):
 
         outputs = self.session.run(None, {self.input_name: tensor})
         preds = outputs[0]
-        if preds.ndim == 3:  # (1, 4+nc, N) -> (N, 4+nc)
-            preds = preds[0].T
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if self.head_layout == "end2end":
+            return self._decode_end2end(preds, lb, image), elapsed_ms
+
+        if preds.ndim == 3:  # (1, 4+nc, N) -> (N, 4+nc)
+            preds = preds[0].T
         boxes_xywh = preds[:, :4]
         class_scores = preds[:, 4 : 4 + self.num_classes]
         class_ids = class_scores.argmax(axis=1)
@@ -312,6 +353,48 @@ class OnnxDetector(BaseDetector):
             for k, b in zip(keep, boxes_orig)
         ]
         return detections, elapsed_ms
+
+    def _decode_end2end(
+        self, preds: np.ndarray, lb: LetterboxResult, image: Image.Image
+    ) -> list[RawDetection]:
+        """端到端头解码：输出已是最终检测 (N, 300, 6)，不再执行 NMS。
+
+        列为 [x1, y1, x2, y2, conf, cls]，坐标为 letterbox 输入空间像素，
+        仍需按填充/缩放还原到原图。未使用槽位置信度为 0，由阈值过滤掉。
+        """
+        if preds.ndim == 3:
+            preds = preds[0]
+        if preds.size == 0:
+            return []
+
+        confidences = preds[:, 4]
+        class_ids = preds[:, 5].astype(np.int64)
+        mask = confidences >= self.settings.conf_threshold
+        # 类别越界（模型类别多于类别体系）直接丢弃，避免下游按类别名索引失败
+        mask &= (class_ids >= 0) & (class_ids < self.num_classes)
+        if not mask.any():
+            return []
+
+        order = np.argsort(-confidences[mask])
+        boxes = preds[mask, :4].astype(np.float32)[order]
+        confidences = confidences[mask][order]
+        class_ids = class_ids[mask][order]
+
+        boxes_orig = restore_boxes(boxes, lb, image.size[0], image.size[1])
+        detections = [
+            RawDetection(
+                class_id=int(c),
+                confidence=float(s),
+                bbox=(float(b[0]), float(b[1]), float(b[2]), float(b[3])),
+            )
+            for c, s, b in zip(class_ids, confidences, boxes_orig)
+        ]
+        if len(detections) >= _END2END_MAX_DET:
+            logger.warning(
+                "端到端头检测数达到 %d 上限，可能有目标被截断（两阶段裁剪场景需留意）",
+                _END2END_MAX_DET,
+            )
+        return detections
 
 
 # ---------------------------------------------------------------------------

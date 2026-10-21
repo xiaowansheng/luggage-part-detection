@@ -1,5 +1,6 @@
 # 训练/评估/导出额外依赖
 -r requirements.txt
-ultralytics>=8.2
+# YOLO26 自 ultralytics 8.4.0 起提供；低于 8.4 没有 yolo26 模型定义
+ultralytics>=8.4
 onnx>=1.15
 onnxruntime>=1.17
