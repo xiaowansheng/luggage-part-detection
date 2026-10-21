@@ -46,19 +46,62 @@
 
 ### 安装
 
+**1. 创建虚拟环境**（`.venv/` 已在 `.gitignore` 中忽略，不入库）
+
+推荐 **Python 3.12**：`torch`（ultralytics 的硬依赖）对 3.13 的轮子支持仍不完整，
+用 3.13 容易在装 `requirements-train.txt` 时卡在编译。3.10 / 3.11 同样可用。
+以下命令均在**仓库根目录**执行：
+
+```bash
+python -m venv .venv
+```
+
+激活（按你的终端选一条）：
+
+| 终端 | 命令 |
+| --- | --- |
+| Windows PowerShell | `.venv\Scripts\Activate.ps1` |
+| Windows CMD | `.venv\Scripts\activate.bat` |
+| Git Bash | `source .venv/Scripts/activate` |
+| macOS / Linux | `source .venv/bin/activate` |
+
+PowerShell 若报「禁止运行脚本」，先在当前窗口执行一次
+`Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`。
+不想激活也可以直接用解释器绝对路径调用（Windows 为
+`.venv\Scripts\python.exe`，macOS/Linux 为 `.venv/bin/python`）。
+
+**2. 安装依赖**（已激活时用下面的命令；未激活则把 `python -m pip`
+换成 `.venv\Scripts\python.exe -m pip`）
+
 ```bash
 # 推理服务
-pip install -r requirements.txt
-# 训练/评估/导出（含 ultralytics、onnxruntime）
-pip install -r requirements-train.txt
-# 开发与测试
-pip install -r requirements-dev.txt
+python -m pip install -r requirements.txt
+# 训练/评估/导出（含 ultralytics、onnxruntime，会连带安装推理依赖）
+python -m pip install -r requirements-train.txt
+# 开发与测试（会连带安装推理依赖）
+python -m pip install -r requirements-dev.txt
+```
+
+自定义安装源（国内网络慢时）：
+
+```bash
+python -m pip install -r requirements-train.txt \
+    -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+注意用 `python -m pip` 而不是裸 `pip`——裸 `pip` 可能指向全局 Python，
+装完后服务仍报 `ModuleNotFoundError`。验证当前环境是否正确：
+
+```bash
+python -c "import sys; print(sys.executable)"
+# 应输出仓库内 .venv 下的解释器路径
 ```
 
 ### 启动推理服务
 
 ```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+# 用 python -m 调用，未激活环境时也能确保用的是 .venv 里的 uvicorn
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 未找到模型文件时自动回退 **mock 后端**（确定性假检测），便于无权重时联调接口；
