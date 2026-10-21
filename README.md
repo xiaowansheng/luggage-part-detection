@@ -5,10 +5,9 @@
 
 - 核心模型：YOLO26n 目标检测（ultralytics >= 8.4 训练，ONNX Runtime 部署）
 - 服务框架：Python + FastAPI
-- 类别体系（V1.4）：12 类（箱体结构 8 类 + 附属物品 4 类），首轮全量标注 12 类、
-  一期上线考核核心 5 类（`suitcase_body`、`telescopic_handle`、`fixed_handle`、
-  `wheel`、`luggage_tag`；`strap` 等为储备类别，一并训练但不纳入一期考核），
-  定义见 `configs/classes.yaml`
+- 类别体系（V1.5）：5 类（箱体结构 4 类 + 附属物品 1 类）——`suitcase_body`、
+  `telescopic_handle`、`fixed_handle`、`wheel`、`luggage_tag`。标注、训练与考核范围
+  同为这 5 类（`fixed_handle` 暂不单独设指标线），定义见 `configs/classes.yaml`
 
 ## 目录结构
 
@@ -212,9 +211,9 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 
 开启 `SUITCASE_TWO_STAGE=true` 后，推理包装为两阶段模式（`two-stage(<backend>)`）：
 一阶段全图推理**只保留大目标**（`suitcase_body`、`telescopic_handle`、
-`fixed_handle`、`strap`——类别表中 `stage: 1` 的条目）；按 `suitcase_body` 框外扩
+`fixed_handle`——类别表中 `stage: 1` 的条目）；按 `suitcase_body` 框外扩
 `SUITCASE_CROP_PAD_RATIO`（10%~20%）裁剪放大后二阶段推理，**只保留小目标**
-（`stage: 2` 的条目），坐标按裁剪偏移逆映射回原图，合并后做同类 NMS 去重
+（`wheel`、`luggage_tag`——`stage: 2` 的条目），坐标按裁剪偏移逆映射回原图，合并后做同类 NMS 去重
 （跨裁剪重叠区域的重复检出）。两阶段类别集合不相交（职责解耦），因此不会
 出现同一目标被两阶段重复检出。注意两阶段模式的端到端耗时随裁剪框数量线性
 增长（V1.3 7.2：P95 延迟目标为单阶段 1,280 分辨率基线）。
@@ -223,7 +222,7 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 
 训练与部署使用 **YOLO26**（ultralytics >= 8.4，v8.4.0 起提供），预训练权重
 `yolo26n.pt`。相对上一代，它移除了 DFL、内置 ProgLoss + STAL 小目标感知标签分配
-（对 `wheel`、`luggage_tag`、`zipper_pull` 等 stage 2 小目标更友好），并提供原生
+（对 `wheel`、`luggage_tag` 等 stage 2 小目标更友好），并提供原生
 端到端推理。
 
 YOLO26 是双检测头架构：one-to-many 与 one-to-one 两个头**训练时都会训练**，因此

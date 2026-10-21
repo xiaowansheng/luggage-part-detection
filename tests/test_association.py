@@ -75,15 +75,15 @@ class TestAssociationRules:
 
     def test_rule4_outside_fallback(self, catalog):
         body_id = catalog.by_name("suitcase_body").id
-        strap_id = catalog.by_name("strap").id
+        tag_id = catalog.by_name("luggage_tag").id
         body = _det(body_id, 0.9, (0, 0, 100, 100))
-        # 中心在箱体外但框与箱体相交
-        strap = _det(strap_id, 0.8, (90, 40, 150, 60))
-        assign_suitcase_ids([body, strap], body_id)
-        assert strap.suitcase_id == 1
+        # 中心在箱体外但框与箱体相交（标签挂在箱体边缘）
+        tag = _det(tag_id, 0.8, (90, 40, 150, 60))
+        assign_suitcase_ids([body, tag], body_id)
+        assert tag.suitcase_id == 1
 
         # 完全不相交：IoU 全 0 -> -1
-        far = _det(strap_id, 0.8, (500, 500, 600, 600))
+        far = _det(tag_id, 0.8, (500, 500, 600, 600))
         assign_suitcase_ids([body, far], body_id)
         assert far.suitcase_id == -1
 

@@ -1,4 +1,4 @@
-# 行李箱部件类别体系（对应设计文档 V1.3 第 2 节）
+# 行李箱部件类别体系（对应设计文档 V1.5 第 2 节）
 # 约定：
 #   - id 必须从 0 开始连续编号，与模型输出、接口 class_id 一一对应；
 #   - name 同时是 YOLO TXT 标签与 COCO JSON category 的权威名称；
@@ -7,18 +7,22 @@
 #     2 = 小目标（二阶段按箱体裁剪放大）；类别体系变更需同步重训模型；
 #   - note 摘自标注手册裁决规则（设计文档 5.3），训练数据标注前必须先读。
 #
-# V1.3 类别体系变更（相对 classes-v1）：
-#   - top_handle + side_handle 合并为 fixed_handle（箱体平放/侧翻/倒置时的姿态
-#     歧义裁决见设计文档 V1.3 5.3：部件方位不按画面上下左右理解）；
-#   - zipper 拆分为 zipper_pull（拉链头，紧凑框）与 zipper（仅标单侧近似直线段，
-#     禁止整圈外接大框）；完整链体轨迹留待二期实例分割。
-version: suitcase-parts-classes-v2
+# V1.5 类别体系变更（相对 classes-v2，2026-10-21）：
+#   - 类别收窄为 5 类：suitcase_body / telescopic_handle / fixed_handle / wheel /
+#     luggage_tag，与一期上线考核范围一致；
+#   - 移除 7 类储备类别：zipper_pull、zipper、lock、corner_guard、strap、sticker、
+#     accessory_bag（原 v2 中的 id 4~7、9~11）；
+#   - id 按连续编号重排（原 luggage_tag 由 8 改为 4），历史标注数据需重新映射
+#     类别列后才能用于训练；二期如需恢复某类别，在表尾按顺序追加并重新导出权重。
+#
+# 重要：id 语义随本表变化，按旧表训练的权重不得与新表混用（类别通道会静默错位），
+# 类别体系任何增删改都必须重训；存量 YOLO TXT 标注需先按旧→新 id 映射。
 
-# 一期上线考核类别（V1.4 收窄口径），由 first_batch: true 的条目组成：
-# suitcase_body / telescopic_handle / fixed_handle / wheel / luggage_tag（核心 5 类）
-# strap 自 V1.4 起移出一期考核（first_batch: false），类别与标注规则保留。
-# 注意：首轮人工标注应把 12 类全部标完（避免二期翻旧图补标，返工成本更高），
-# first_batch 仅表示一期模型训练与考核口径，不是标注范围；储备类别仍一并参与训练。
+version: suitcase-parts-classes-v3
+
+# 一期上线考核类别：V1.5 起标注范围、训练参与与考核范围均为这 5 类
+# （fixed_handle 纳入考核但不单独设指标线，见 configs/train.yaml 的 eval.targets）；
+# first_batch 字段保留以兼容既有接口（/model/info）与评估配置，恒为 true。
 
 classes:
   - id: 0
@@ -54,67 +58,10 @@ classes:
     first_batch: true
     note: 默认一个可见轮子一个框；因距离、遮挡无法区分个体时对可见轮组整体标一个框；不把不同行李箱的轮子合并到一个框。
   - id: 4
-    name: zipper_pull
-    cn_name: 拉链头
-    group: 箱体结构
-    color: [150, 100, 220]
-    stage: 2
-    first_batch: false
-    note: 拉链头，用紧凑小框标注；仅凭缝线、包边推断存在但看不到链牙或拉链头的不标注。
-  - id: 5
-    name: zipper
-    cn_name: 拉链链体
-    group: 箱体结构
-    color: [111, 66, 193]
-    stage: 2
-    first_batch: false
-    note: 仅标可见链体的单侧、近似直线段（每段一个细长框）；禁止对 U 型/环绕整圈链体标外接大框（会覆盖大部分箱体、与 suitcase_body 高度重合，导致特征污染与 NMS 误杀）；完整轨迹留待二期实例分割。
-  - id: 6
-    name: lock
-    cn_name: 密码锁/锁扣
-    group: 箱体结构
-    color: [253, 126, 20]
-    stage: 2
-    first_batch: false
-    note: 密码锁或锁扣整体。
-  - id: 7
-    name: corner_guard
-    cn_name: 包角/护角
-    group: 箱体结构
-    color: [32, 201, 151]
-    stage: 2
-    first_batch: false
-    note: 箱体边角处的包角、护角，每个可见个体单独标注。
-  - id: 8
     name: luggage_tag
     cn_name: 行李标签
     group: 附属物品
     color: [232, 62, 140]
     stage: 2
     first_batch: true
-    note: 行李标签、行李牌；即使遮挡箱体也作为独立目标标注，与绑带交叠时分别标注、允许框重叠。
-  - id: 9
-    name: strap
-    cn_name: 外部绑带
-    group: 附属物品
-    color: [102, 16, 242]
-    stage: 1
-    # V1.4 移出一期考核口径（此前 first_batch: true），储备类别，标注规则保留
-    first_batch: false
-    note: 按单根走向分框（V1.3 5.3）：十字交叉绑带标 2 个细长框（每根一个），环绕绑带按可见单侧直线段分别标注；不把多条绑带或整圈环绕合并为一个大框。
-  - id: 10
-    name: sticker
-    cn_name: 外部贴纸
-    group: 附属物品
-    color: [162, 155, 254]
-    stage: 2
-    first_batch: false
-    note: 贴在箱体外部的贴纸，每个可见个体单独标注。
-  - id: 11
-    name: accessory_bag
-    cn_name: 外置小包
-    group: 附属物品
-    color: [0, 206, 201]
-    stage: 2
-    first_batch: false
-    note: 挂在行李箱上的外置小包。
+    note: 行李标签、行李牌；即使遮挡箱体也作为独立目标标注，与其他部件交叠时分别标注、允许框重叠。

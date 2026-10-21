@@ -39,21 +39,23 @@ class TestBasicEndpoints:
         r = client.get("/api/v1/model/info")
         assert r.status_code == 200
         info = r.json()["data"]
-        assert info["class_count"] == 12
+        assert info["class_count"] == 5
         names = [c["name"] for c in info["classes"]]
         assert names[0] == "suitcase_body" and "wheel" in names
-        # V1.3 类别体系：合并 fixed_handle、拆分 zipper_pull，不再有 top/side_handle
-        assert "fixed_handle" in names and "zipper_pull" in names and "zipper" in names
-        assert "top_handle" not in names and "side_handle" not in names
+        # V1.5 类别体系：收窄为核心 5 类，储备类别（zipper_pull/zipper/lock/strap 等）已移除
+        assert names == [
+            "suitcase_body", "telescopic_handle", "fixed_handle", "wheel", "luggage_tag",
+        ]
+        assert "zipper_pull" not in names and "strap" not in names
         first_batch = [c for c in info["classes"] if c["first_batch"]]
-        # 一期上线考核核心 5 类（V1.4 收窄，strap 转储备）：断言名单本身而非数量
+        # 一期上线考核类别 = 类别集合本身（5 类）
         assert {c["name"] for c in first_batch} == {
             "suitcase_body", "telescopic_handle", "fixed_handle", "wheel", "luggage_tag",
         }
-        # 两阶段职责分层（V1.3 4.4）
+        # 两阶段职责分层（V1.3 4.4）：大目标 3 类走一阶段，小目标 2 类走二阶段
         stages = {c["name"]: c["stage"] for c in info["classes"]}
-        assert stages["suitcase_body"] == 1 and stages["strap"] == 1
-        assert stages["wheel"] == 2 and stages["zipper_pull"] == 2
+        assert stages["suitcase_body"] == 1 and stages["fixed_handle"] == 1
+        assert stages["wheel"] == 2 and stages["luggage_tag"] == 2
 
     def test_openapi_docs_available(self, client):
         assert client.get("/docs").status_code == 200

@@ -416,11 +416,9 @@ class TestTwoStageDetector:
         detector = create_detector(settings, catalog_cls)
         data = run_inference(detector, make_suitcase_image(640, 480))
         assert data["detections"]
-        stage1 = {"suitcase_body", "telescopic_handle", "fixed_handle", "strap"}
+        stage1 = {"suitcase_body", "telescopic_handle", "fixed_handle"}
         for det in data["detections"]:
             x1, y1, x2, y2 = det["bbox"]
             assert 0 <= x1 < x2 <= 640 and 0 <= y1 < y2 <= 480
             if det["class_name"] not in stage1:  # 二阶段输出必须落在某个裁剪区内
-                assert det["class_name"] in {"wheel", "zipper_pull", "zipper", "lock",
-                                             "corner_guard", "luggage_tag", "sticker",
-                                             "accessory_bag"}
+                assert det["class_name"] in {"wheel", "luggage_tag"}

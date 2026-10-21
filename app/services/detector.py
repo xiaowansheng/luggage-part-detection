@@ -296,7 +296,9 @@ class OnnxDetector(BaseDetector):
                 num_classes = len(catalog.classes)
             if num_classes != len(catalog.classes):
                 logger.warning(
-                    "ONNX 输出类别数 %d 与类别体系 %d 不一致，按输出通道数截断/忽略",
+                    "ONNX 输出类别数 %d 与类别体系 %d 不一致，按输出通道数截断/忽略；"
+                    "若刚调整过 classes.yaml，请用新类别体系重训并重新导出——"
+                    "旧权重的类别通道会错位，截断解码得到的是错误类别",
                     num_classes, len(catalog.classes),
                 )
             self.num_classes = min(num_classes, len(catalog.classes))
@@ -455,7 +457,7 @@ class MockDetector(BaseDetector):
             tx = jitter(0.66, 0.04)
             ty = jitter(0.42, 0.05)
             detections.append(box(tx, ty, tx + 0.06, ty + 0.09, "luggage_tag"))
-        # strap 自 V1.4 移出一期考核口径，mock 输出同步收窄到核心 5 类
+        # V1.5 类别体系收窄为核心 5 类，mock 输出与该表一致（不带其他储备类别）
 
         elapsed = (time.perf_counter() - t0) * 1000.0
         return detections, round(max(elapsed, 0.05) + rng.random() * 1.5, 2)
@@ -488,10 +490,10 @@ def same_class_nms(
 class TwoStageDetector(BaseDetector):
     """两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦，推荐方案）。
 
-    - 一阶段全图推理，仅保留大目标（stage 1：箱体、拉杆、固定提手、绑带）；
+    - 一阶段全图推理，仅保留大目标（stage 1：箱体、拉杆、固定提手）；
       小目标类别从一阶段输出中过滤。
     - 按 suitcase_body 框外扩 crop_pad_ratio（10%~20%）裁剪后二阶段推理，
-      仅保留小目标（stage 2：轮子、拉链、标签等），坐标按裁剪偏移逆映射回原图。
+      仅保留小目标（stage 2：轮子、行李标签），坐标按裁剪偏移逆映射回原图。
     - 二阶段合并结果做同类 NMS 去重（跨裁剪重叠区域的重复检出）。
 
     两阶段类别集合不相交（职责解耦），因此不需要跨阶段全局 NMS 兜底。
