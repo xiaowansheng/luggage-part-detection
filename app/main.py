@@ -38,7 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="行李箱部件识别服务",
-        description="基于纯 RGB 图像的行李箱部件检测推理服务（目标检测后端：YOLO）",
+        description="基于纯 RGB 图像的行李箱部件检测推理服务（目标检测后端：YOLO26）",
         version="1.0.0",
     )
     app.state.settings = settings

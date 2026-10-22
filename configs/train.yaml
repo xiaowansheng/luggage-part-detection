@@ -9,10 +9,13 @@ experiment:
   # 国内镜像与校验方式见 docs/训练指南.md 1.3；权重放仓库根目录
   # YOLO26 需 ultralytics >= 8.4（见 requirements-train.txt）；
   # YOLOv8 权重与 YOLO26 结构不兼容，二者不能互相加载，换版本必须重训
+  # 留空则由 model.variant 推导为 <variant>.pt；与 variant 不一致时训练脚本直接退出
   base_weights: yolo26n.pt
 
 model:
   # YOLO26：n / s / m / l / x；具体版本以实测选定（设计文档 4.2）
+  # 官方规模权重（yolo26n.pt 这类）的文件名必须与 variant 一致，
+  # 不一致时训练脚本直接退出，避免 meta.json 记录的规模与权重不符
   # 注意 YOLO26 是双检测头架构（one-to-many + one-to-one），训练时两个头都会训练，
   # 因此导出侧换头不需要重训，见下方 export.head
   variant: yolo26n

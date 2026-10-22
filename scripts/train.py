@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import sys
 from datetime import datetime
@@ -14,6 +15,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import build_dataset_yaml, load_yaml, resolve, save_meta  # noqa: E402
+
+# 官方规模权重名（yolo26n / yolo26s …）：文件名即模型规模，可与 variant 交叉校验
+_SCALE_WEIGHT = re.compile(r"yolo\d+[nsmlx]")
 
 
 def parse_args() -> argparse.Namespace:
@@ -29,18 +33,59 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_base_weights(exp_cfg: dict, model_cfg: dict) -> tuple[str, str]:
+    """解析预训练权重与模型规模，保证两者一致、meta.json 记录可信。
+
+    优先级：experiment.base_weights > 由 model.variant 推导（<variant>.pt）。
+    仓库根目录的官方规模权重（yolo26n.pt 这类）以文件名表示规模，与 variant
+    不一致时直接退出——只改一项会让「以为换了规模、实际仍在训旧权重」静默发生。
+    自定义权重（如 yolo26n-objv1-150.pt 或 models/ 下的 best.pt）不强校验文件名，
+    但必须显式给 variant，否则 meta.json 无法记录训练所用规模。
+    """
+    base = str(exp_cfg.get("base_weights") or "").strip()
+    variant = str(model_cfg.get("variant") or "").strip()
+
+    if not base:
+        if not variant:
+            sys.exit(
+                "配置缺少预训练权重：请在 configs/train.yaml 填写 "
+                "experiment.base_weights 或 model.variant（二者至少一项）"
+            )
+        base = f"{variant}.pt"
+
+    path = Path(base)
+    is_scale_weight = path.parent == Path(".") and _SCALE_WEIGHT.fullmatch(path.stem)
+    if is_scale_weight:
+        if variant and variant != path.stem:
+            sys.exit(
+                f"配置不一致：model.variant={variant} 与 experiment.base_weights={base} 不匹配。\n"
+                f"实际加载的是 {base}（规模 {path.stem}）。请把两者改成同一规模，"
+                "或删除 base_weights 由 variant 自动推导。"
+            )
+        variant = path.stem
+    elif not variant:
+        sys.exit(
+            f"使用自定义权重 {base} 时必须显式填写 model.variant（如 yolo26n），"
+            "以便 meta.json 记录训练所用规模"
+        )
+    return base, variant
+
+
 def main() -> None:
     args = parse_args()
     train_cfg = load_yaml(resolve(args.config))
     classes_cfg = load_yaml(resolve(args.classes))
 
     exp = train_cfg["experiment"]["name"]
-    base_weights = train_cfg["experiment"]["base_weights"]
     model_cfg = train_cfg["model"]
+    # 预训练权重与模型规模必须一致：base_weights 缺省时由 variant 推导
+    base_weights, variant = resolve_base_weights(train_cfg["experiment"], model_cfg)
     tcfg = train_cfg["train"]
     aug = dict(train_cfg.get("augmentation") or {})
     out_dir = resolve(train_cfg.get("output", {}).get("dir", "models")) / exp
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"[模型] 预训练权重: {base_weights}（规模 {variant}）")
 
     # 1. 数据划分 + dataset.yaml（设计文档 6.1 步骤 1~3）
     data_yaml = build_dataset_yaml(train_cfg, classes_cfg, allow_random_split=args.allow_random_split)
@@ -92,7 +137,7 @@ def main() -> None:
             "version": exp,
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "base_weights": base_weights,
-            "variant": model_cfg.get("variant", ""),
+            "variant": variant,
             "imgsz": int(model_cfg.get("imgsz", 1280)),
             "conf": 0.25,
             "iou": 0.7,
