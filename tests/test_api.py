@@ -45,7 +45,7 @@ class TestBasicEndpoints:
         # V1.6 类别体系：V1.5 的 5 类 + 表尾追加的行李框、背包（软包）
         assert names == [
             "suitcase_body", "telescopic_handle", "fixed_handle", "suitcase_wheel", "luggage_tag",
-            "luggage_frame", "backpack",
+            "luggage_tray", "backpack",
         ]
         assert "zipper_pull" not in names and "strap" not in names
         first_batch = [c for c in info["classes"] if c["first_batch"]]
@@ -54,7 +54,7 @@ class TestBasicEndpoints:
         # 两阶段职责分层（V1.3 4.4）：大目标 5 类走一阶段，小目标 2 类走二阶段
         stages = {c["name"]: c["stage"] for c in info["classes"]}
         assert stages["suitcase_body"] == 1 and stages["fixed_handle"] == 1
-        assert stages["luggage_frame"] == 1 and stages["backpack"] == 1
+        assert stages["luggage_tray"] == 1 and stages["backpack"] == 1
         assert stages["suitcase_wheel"] == 2 and stages["luggage_tag"] == 2
 
     def test_openapi_docs_available(self, client):

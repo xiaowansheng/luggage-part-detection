@@ -19,7 +19,7 @@
 # 类别体系任何增删改都必须重训；存量 YOLO TXT 标注需先按旧→新 id 映射。
 #
 # V1.6 类别体系变更（相对 classes-v3，2026-10-27）：
-#   - 追加 2 类非箱体部件目标：luggage_frame（行李框，放置行李的框/筐）、
+#   - 追加 2 类非箱体部件目标：luggage_tray（行李框/托盘，放置行李的框、托盘）、
 #     backpack（背包/软包），均为一阶段大目标（stage 1）；
 #   - 追加方式为表尾顺序增补（id 5、6），既有 0~4 的 id 与语义不变，
 #     按 V1.5 标注的存量数据可直接使用，无需重映射；但 nc 由 5 变 7，
@@ -33,7 +33,7 @@
 version: suitcase-parts-classes-v4
 
 # 标注范围、训练参与与考核范围同为下表 7 类（V1.6 起）；
-# fixed_handle 与 V1.6 新增的 luggage_frame / backpack 纳入考核但不单独设指标线，
+# fixed_handle 与 V1.6 新增的 luggage_tray / backpack 纳入考核但不单独设指标线，
 # 作为观测项，见 configs/train.yaml 的 eval.targets；
 # first_batch 字段保留以兼容既有接口（/model/info）与评估配置，恒为 true。
 
@@ -79,13 +79,13 @@ classes:
     first_batch: true
     note: 行李标签、行李牌；即使遮挡箱体也作为独立目标标注，与其他部件交叠时分别标注、允许框重叠。
   - id: 5
-    name: luggage_frame
+    name: luggage_tray
     cn_name: 行李框
     group: 场景载体
     color: [108, 117, 125]
     stage: 1
     first_batch: true
-    note: 用于放置行李的框/筐（周转框、安检框、分拣筐等）的整体外轮廓，一个可见框标一个实例；框体边界按框自身轮廓标，不扩散到框内行李。框内的 suitcase_body / backpack 按各自轮廓单独标注，允许行李框完全包含它们、允许大面积重叠；框内无行李的空框同样标注（用于区分空框与占用）；多个框并排或叠放时各自成框，不合并成一个框。
+    note: 用于放置行李的框/托盘（安检托盘、周转框、分拣筐等）的整体外轮廓，一个可见实例标一个框；边界按托盘/框自身轮廓标，不扩散到托盘内行李。托盘内的 suitcase_body / backpack 按各自轮廓单独标注，允许行李框完全包含它们、允许大面积重叠；空托盘同样标注（用于区分空盘与占用）；多个托盘并排或叠放时各自成框，不合并成一个框。
   - id: 6
     name: backpack
     cn_name: 背包（软包）

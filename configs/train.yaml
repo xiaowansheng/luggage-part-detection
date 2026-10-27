@@ -77,7 +77,7 @@ eval:
   # 分类别指标目标（V1.6：7 类类别集合；试验目标非验收承诺）
   # 阈值口径沿用 V1.4 不擅自变动：重点类 0.85、小目标 0.75；
   # 未列入 key_classes / small_classes 的类别不设硬线、作为观测项：
-  #   fixed_handle（V1.5 起）、luggage_frame 与 backpack（V1.6 新增）
+  #   fixed_handle（V1.5 起）、luggage_tray 与 backpack（V1.6 新增）
   targets:
     map50: 0.85
     key_classes: [suitcase_body, telescopic_handle, suitcase_wheel]

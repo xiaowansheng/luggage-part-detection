@@ -461,13 +461,13 @@ class MockDetector(BaseDetector):
             ty = jitter(0.42, 0.05)
             detections.append(box(tx, ty, tx + 0.06, ty + 0.09, "luggage_tag"))
 
-        # 行李框（V1.6）：插在数组首部，绘制时垫在最底层；坐标生成放在既有框之后，
+        # 行李托盘（V1.6）：插在数组首部，绘制时垫在最底层；坐标生成放在既有框之后，
         # 避免改动原有随机序列（既有关联类测试依赖 mock 的固定几何布局）
-        frame_x1, frame_y1 = jitter(0.13, 0.02), jitter(0.06, 0.02)
-        frame_x2, frame_y2 = jitter(0.87, 0.02), jitter(0.94, 0.03)
-        detections.insert(0, box(frame_x1, frame_y1, frame_x2, frame_y2, "luggage_frame"))
+        tray_x1, tray_y1 = jitter(0.13, 0.02), jitter(0.06, 0.02)
+        tray_x2, tray_y2 = jitter(0.87, 0.02), jitter(0.94, 0.03)
+        detections.insert(0, box(tray_x1, tray_y1, tray_x2, tray_y2, "luggage_tray"))
 
-        # 背包（软包，V1.6）：落在行李框内右下角，与箱体并排
+        # 背包（软包，V1.6）：落在托盘内右下角，与箱体并排
         bx1, by1 = jitter(0.72, 0.02), jitter(0.58, 0.03)
         detections.append(box(bx1, by1, bx1 + 0.13, by1 + 0.27, "backpack"))
 

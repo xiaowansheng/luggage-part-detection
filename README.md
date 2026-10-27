@@ -7,8 +7,8 @@
 - 服务框架：Python + FastAPI
 - 类别体系（V1.6）：7 类（箱体结构 4 类 + 附属物品 1 类 + 场景载体 1 类 + 其他行李 1 类）
   ——`suitcase_body`、`telescopic_handle`、`fixed_handle`、`suitcase_wheel`、`luggage_tag`、
-  `luggage_frame`（行李框）、`backpack`（背包/软包）。标注与训练范围同为这 7 类
-  （`fixed_handle`、`luggage_frame`、`backpack` 暂不单独设指标线），
+  `luggage_tray`（行李框/托盘）、`backpack`（背包/软包）。标注与训练范围同为这 7 类
+  （`fixed_handle`、`luggage_tray`、`backpack` 暂不单独设指标线），
   定义见 `configs/classes.yaml`
 
 ## 目录结构
@@ -253,7 +253,7 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 
 开启 `SUITCASE_TWO_STAGE=true` 后，推理包装为两阶段模式（`two-stage(<backend>)`）：
 一阶段全图推理**只保留大目标**（`suitcase_body`、`telescopic_handle`、
-`fixed_handle`、`luggage_frame`、`backpack`——类别表中 `stage: 1` 的条目）；按
+`fixed_handle`、`luggage_tray`、`backpack`——类别表中 `stage: 1` 的条目）；按
 `suitcase_body` 框外扩 `SUITCASE_CROP_PAD_RATIO`（10%~20%）裁剪放大后二阶段推理，
 **只保留小目标**（`suitcase_wheel`、`luggage_tag`——`stage: 2` 的条目），坐标按裁剪偏移逆映射回原图，
 合并后做同类 NMS 去重（跨裁剪重叠区域的重复检出）。行李框与背包虽属大目标，但**不作为
