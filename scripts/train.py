@@ -30,6 +30,13 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="文件名无批次前缀时允许随机划分（设计文档 5.3 不推荐，评估可能偏乐观）",
     )
+    # 调试用覆盖项（页面「调试台」触发时可只跑 1~2 个 epoch 验证链路，不改仓库配置）
+    parser.add_argument("--epochs", type=int, default=0, help="覆盖 train.epochs；0 = 用配置")
+    parser.add_argument("--batch", type=int, default=0, help="覆盖 train.batch；0 = 用配置")
+    parser.add_argument("--imgsz", type=int, default=0, help="覆盖 model.imgsz；0 = 用配置")
+    parser.add_argument(
+        "--device", default="", help="覆盖 train.device（auto / cpu / cuda:0 / 0）；空 = 用配置"
+    )
     return parser.parse_args()
 
 
@@ -101,15 +108,24 @@ def main() -> None:
             f"若是下载失败，请手动将 {base_weights} 放到仓库根目录后重试。"
         )
 
-    device = tcfg.get("device", "auto")
-    device = None if device in ("auto", "") else device
-
     # 3. 训练（设计文档 6.1 步骤 5：在验证集上调参由 ultralytics 早停/最优权重机制承接）
+    # 命令行覆盖（调试台用）：只影响本次运行，并写进 meta.json 保证产物可追溯
+    epochs = args.epochs or int(tcfg.get("epochs", 100))
+    batch = args.batch or int(tcfg.get("batch", 16))
+    imgsz = args.imgsz or int(model_cfg.get("imgsz", 1280))
+    device_name = args.device or tcfg.get("device", "auto")
+    if args.epochs or args.batch or args.imgsz or args.device:
+        print(
+            f"[覆盖] epochs={epochs} batch={batch} imgsz={imgsz} device={device_name}"
+            "（命令行覆盖，configs/train.yaml 未改动）"
+        )
+    device = None if device_name in ("auto", "") else device_name
+
     model.train(
         data=str(data_yaml),
-        epochs=int(tcfg.get("epochs", 100)),
-        imgsz=int(model_cfg.get("imgsz", 1280)),
-        batch=int(tcfg.get("batch", 16)),
+        epochs=epochs,
+        imgsz=imgsz,
+        batch=batch,
         device=device,
         workers=int(tcfg.get("workers", 8)),
         patience=int(tcfg.get("patience", 20)),
@@ -129,7 +145,8 @@ def main() -> None:
 
     # 4. 验证集指标（设计文档 6.1 步骤 6~7：保存最佳模型、类别映射、配置与评估报告）
     best = YOLO(str(best_path))
-    metrics = best.val(data=str(data_yaml), split="val")
+    # imgsz 必须与训练一致：ultralytics 的 val 默认 640，不显式传入会低估 1,280 训练的结果
+    metrics = best.val(data=str(data_yaml), split="val", imgsz=imgsz)
 
     save_meta(
         best_path,
@@ -138,7 +155,15 @@ def main() -> None:
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "base_weights": base_weights,
             "variant": variant,
-            "imgsz": int(model_cfg.get("imgsz", 1280)),
+            "imgsz": imgsz,
+            "train_args": {
+                "epochs": epochs,
+                "batch": batch,
+                "device": device_name,
+                "resume": bool(args.resume),
+                # 调试台可用命令行覆盖部分超参：记录是否覆盖过，避免产物无法复现
+                "cli_override": bool(args.epochs or args.batch or args.imgsz or args.device),
+            },
             "conf": 0.25,
             "iou": 0.7,
             "classes": [{"id": c["id"], "name": c["name"]} for c in classes_cfg["classes"]],

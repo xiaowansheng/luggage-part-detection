@@ -1,0 +1,174 @@
+"""调试台推理：在主检测器之外，按调试参数构造并缓存独立的检测器实例。
+
+为什么不直接改 ``app.state.detector`` 的 settings：那是正在对外服务的实例，
+调试时改置信度/分辨率会串到线上请求上。这里用 Settings 副本构造独立检测器，
+按「参数签名」缓存——同参数复用已加载的权重（模型加载成本高，ONNX/PyTorch
+都在百毫秒到秒级），最多保留 ``DEBUG_DETECTOR_CACHE_SIZE`` 份，超出按 LRU 淘汰。
+
+调试推理有两处刻意与业务链路不同：
+
+- 不写难例库（``hard_example_capture=False``）：调阈值扫参时会批量产生「边缘
+  置信度」样本，写进难例库等于污染回流数据；
+- 不复用全局推理信号量：调试是单人在本地按需触发，与线上并发防护分开计数。
+"""
+from __future__ import annotations
+
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+
+from app import errors
+from app.config import ROOT, Settings, resolve_path
+from app.services.detector import (
+    BaseDetector,
+    create_detector,
+    discover_model_file,
+    run_inference,
+)
+from app.utils.classes import ClassCatalog
+
+DEBUG_DETECTOR_CACHE_SIZE = 3
+
+
+@dataclass(frozen=True)
+class DetectorOverrides:
+    """调试推理的参数覆盖；None = 沿用服务配置。"""
+
+    conf: float | None = None
+    iou: float | None = None
+    imgsz: int | None = None
+    two_stage: bool | None = None
+    associate: bool | None = None
+
+    def signature(self) -> tuple:
+        return (self.conf, self.iou, self.imgsz, self.two_stage, self.associate)
+
+    def to_settings(self, base: Settings) -> Settings:
+        update: dict = {"hard_example_capture": False}
+        if self.conf is not None:
+            update["conf_threshold"] = self.conf
+        if self.iou is not None:
+            update["iou_threshold"] = self.iou
+        if self.imgsz is not None:
+            update["inference_image_size"] = self.imgsz
+        if self.two_stage is not None:
+            update["two_stage"] = self.two_stage
+        if self.associate is not None:
+            update["associate"] = self.associate
+        # model_copy 不重新跑环境变量解析，正是这里需要的：只改调用方给的字段
+        return base.model_copy(update=update)
+
+
+def resolve_weights(settings: Settings) -> Path | None:
+    """与 create_detector 相同的权重解析顺序，仅用于页面上展示「实际加载了哪个文件」。"""
+    if settings.model_path:
+        path = resolve_path(settings.model_path)
+        return path if path.exists() else None
+    return discover_model_file("models")
+
+
+class DebugDetectorCache:
+    def __init__(
+        self,
+        base_settings: Settings,
+        catalog: ClassCatalog,
+        max_entries: int = DEBUG_DETECTOR_CACHE_SIZE,
+    ):
+        self._base = base_settings
+        self._catalog = catalog
+        self._max_entries = max(1, max_entries)
+        self._cache: OrderedDict[tuple, tuple[BaseDetector, dict]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    # -- 检测器构造与缓存 ---------------------------------------------------
+
+    def get(self, overrides: DetectorOverrides) -> tuple[BaseDetector, dict]:
+        """返回（检测器, 元信息）；同参数命中缓存。"""
+        key = overrides.signature()
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit is not None:
+                self._cache.move_to_end(key)
+                detector, meta = hit
+                return detector, {**meta, "cache_hit": True}
+
+            # 持有锁加载：避免并发同参数请求各自加载一份权重
+            settings = overrides.to_settings(self._base)
+            weights = resolve_weights(settings)
+            started = time.perf_counter()
+            try:
+                detector = create_detector(settings, self._catalog)
+            except Exception as exc:
+                raise errors.invalid_request(
+                    f"加载检测器失败（backend={settings.backend}, 权重={weights or '未找到'}）: {exc}"
+                ) from exc
+            load_ms = round((time.perf_counter() - started) * 1000.0, 1)
+
+            meta = {
+                "backend": detector.backend,
+                "model_version": detector.model_version,
+                "model_file": _relative(weights),
+                "device": detector.device_name,
+                "imgsz": detector.imgsz,
+                "conf_threshold": settings.conf_threshold,
+                "iou_threshold": settings.iou_threshold,
+                "two_stage": settings.two_stage,
+                "crop_pad_ratio": settings.crop_pad_ratio,
+                "associate": settings.associate,
+                "load_time_ms": load_ms,
+                "loaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "cache_hit": False,
+            }
+            self._cache[key] = (detector, meta)
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._max_entries:
+                self._cache.popitem(last=False)  # LRU 淘汰，引用释放后由 GC 回收显存
+            return detector, dict(meta)
+
+    def invalidate(self) -> int:
+        """清空缓存：训练/导出产出新权重后，下次推理重新发现模型文件。"""
+        with self._lock:
+            count = len(self._cache)
+            self._cache.clear()
+            return count
+
+    @property
+    def size(self) -> int:
+        with self._lock:
+            return len(self._cache)
+
+    # -- 推理 ---------------------------------------------------------------
+
+    def infer(
+        self,
+        image_bytes: bytes,
+        overrides: DetectorOverrides,
+        *,
+        request_id: str | None = None,
+        visualize: bool = False,
+    ) -> dict:
+        detector, meta = self.get(overrides)
+        result = run_inference(
+            detector, image_bytes, request_id=request_id, visualize=visualize
+        )
+        counts: dict[str, int] = {}
+        for det in result["detections"]:
+            counts[det["class_name"]] = counts.get(det["class_name"], 0) + 1
+        return {
+            "result": result,
+            "detector": meta,
+            "detections_by_class": counts,
+            "cache": {"size": self.size, "capacity": self._max_entries},
+        }
+
+
+def _relative(path: Path | None) -> str | None:
+    """仓库内路径显示为相对路径，便于直接复制到命令行。"""
+    if path is None:
+        return None
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)

@@ -30,7 +30,10 @@
 ├── app/                      # FastAPI 推理服务
 │   ├── main.py               # 应用入口（统一错误结构、request_id 中间件）
 │   ├── api/detect.py         # 单图（文件流/Base64）/ 批量（URL 列表）/ health / model info 路由
+│   ├── api/debug.py          # 调试台接口（环境探测、数据集、参数覆盖推理、训练/评估/导出任务）
+│   ├── static/debug.html     # 单文件调试页（无构建、无 CDN，随服务一起启动）
 │   ├── services/detector.py  # ultralytics / onnx / mock 三种检测后端 + 两阶段裁剪检测（V1.3 4.4）+ 推理流水线
+│   ├── services/debug_*.py   # 调试台：环境探测、独立检测器缓存、脚本任务子进程管理
 │   ├── services/batch.py     # 批量异步任务（URL 引用拉取、PARTIAL_SUCCESS 状态机、落盘、重启恢复、并发限制）
 │   ├── services/fetcher.py   # 批量图片引用拉取（http(s) 下载 / 白名单内本地路径，V1.3 7.1）
 │   ├── services/association.py    # 部件-箱体几何关联（V1.2 4.5）
@@ -106,6 +109,31 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 未找到模型文件时自动回退 **mock 后端**（确定性假检测），便于无权重时联调接口；
 Swagger 文档：http://127.0.0.1:8000/docs
 
+### 调试台
+
+服务启动后直接打开 **http://127.0.0.1:8000/debug**（同端口，不用另起前端工程）：
+
+| 页签 | 能做什么 |
+| --- | --- |
+| 推理调试 | 上传图片或点选数据集样本，实时改 conf / iou / imgsz / 两阶段裁剪 / 部件关联；画布叠加预测框与 GT 虚线框，附 IoU≥0.5 匹配的逐类 TP / 漏检 / 误检与整体 P/R |
+| 训练 · 评估 · 导出 | 直接拉起 `scripts/train.py` / `evaluate.py` / `export_model.py`，实时日志、下载日志、停止任务 |
+| 数据集 | 浏览 `datasets/` 图片与标注行数，点选即送进推理页 |
+| 环境信息 | Python / 依赖版本、CUDA、数据集统计、`models/` 版本清单、训练配置与服务配置快照 |
+
+几处刻意的取舍：
+
+- **参数覆盖不碰线上检测器**：调试推理用 Settings 副本另建检测器并按参数签名缓存（默认最多 3 份），
+  `app.state.detector` 的阈值永远是服务配置，调试不会串到正在对外服务的请求上；
+- **调试推理不写难例库**：扫阈值会产生大量「边缘置信度」样本，写进去等于污染回流数据；
+- **训练完不用重启**：点「重新发现模型」清空缓存并重扫 `models/*/weights/`，新权重立刻可试；
+- **脚本任务只接受结构化参数**（kind + 数值 / 枚举），argv 由服务端拼接，不存在把输入当命令执行的通路；
+  同时只允许 1 个任务在跑，避免两个训练抢同一个 `models/<版本>` 输出目录；
+- **停止结束整棵进程树**：Windows 用 `taskkill /T`、POSIX 用 `killpg`，否则 dataloader worker 会变孤儿
+  进程继续占显存。
+
+调试台能读数据集图片、能拉起训练脚本，**生产部署请设 `SUITCASE_DEBUG_PAGE_ENABLED=false`**——关闭后
+`/debug` 与 `/api/v1/debug/*` 都不会注册。任务日志落在 `data/debug_jobs/<job_id>.log`（`data/` 不入库）。
+
 ### 训练自己的模型
 
 端到端实操手册（环境准备 → 数据采集与标注 → 训练与调参 → 评估解读 → 导出与上线 → 常见问题）
@@ -119,6 +147,9 @@ Swagger 文档：http://127.0.0.1:8000/docs
 # 2. 训练（COCO 预训练权重 yolo26n.pt 已随仓库内置在根目录，无需下载；
 #    换规模或权重损坏时的下载地址、镜像与校验见 docs/训练指南.md 1.3）
 python scripts/train.py
+#    只想先跑通链路（1~2 个 epoch 验证环境与数据）：--epochs/--batch/--imgsz/--device
+#    只覆盖本次运行，configs/train.yaml 的默认值不变
+python scripts/train.py --epochs 2 --imgsz 640
 # 3. 独立测试集评估（整体与分类别 P/R/AP、每张图平均耗时，
 #    对照 configs/train.yaml 中的目标线）
 python scripts/evaluate.py --split test
@@ -138,6 +169,10 @@ python scripts/export_model.py
 | `GET /api/v1/detect/batch/{job_id}` | 查询批量任务进度、summary 与逐图结果（含失败图片独立错误码） |
 | `GET /api/v1/health` | 健康检查 |
 | `GET /api/v1/model/info` | 模型版本、类别体系（含两阶段 stage 分层）、运行配置 |
+
+以下是本地调试图标（**非业务契约**，可用 `SUITCASE_DEBUG_PAGE_ENABLED=false` 整体关闭）：
+`/api/v1/debug/env`、`/dataset/images|image|label`、`/infer`、`/detectors/reload`、
+`/tasks`（训练 / 评估 / 导出任务与增量日志）。页面入口 `GET /debug`。
 
 ```bash
 # 单图：multipart 文件流
@@ -199,6 +234,10 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 | `SUITCASE_BATCH_MAX_ACTIVE_JOBS` | `4` | 并发批量任务上限（超出 429） |
 | `SUITCASE_JOB_TTL_SECONDS` | `86400` | 批量任务结果保留时长（V1.2 7.4：24 小时） |
 | `SUITCASE_BATCH_STATE_DIR` | `data/batch_jobs` | 批量任务状态落盘目录（重启恢复用） |
+| `SUITCASE_DEBUG_PAGE_ENABLED` | `true` | 调试台开关（`/debug` 与 `/api/v1/debug/*`）；生产环境设 `false` |
+| `SUITCASE_DEBUG_DATASET_DIR` | 空 | 调试页数据集根目录；空 = 用 `configs/train.yaml` 的 `dataset.root` |
+| `SUITCASE_DEBUG_JOB_DIR` | `data/debug_jobs` | 调试台脚本任务日志落盘目录 |
+| `SUITCASE_DEBUG_MAX_RUNNING_JOBS` | `1` | 同时运行的训练/评估/导出任务上限 |
 | `SUITCASE_LOG_LEVEL` | `INFO` | 日志级别 |
 
 ## 部件-箱体关联（V1.2 4.5，默认关闭）
@@ -271,7 +310,8 @@ python -m pytest tests/ -q
 逃逸拒绝、大小超限、http 下载失败）、API 单图（multipart 与 Base64 两种上传）
 与批量全流程（URL/路径 JSON 提交、请求体 413 兜底、逐图错误码、
 PARTIAL_SUCCESS、request_id 透传、并发 429、状态机大写枚举、重启后未完成
-任务置 FAILED）。
+任务置 FAILED）、调试台（页面自包含、数据集路径越界拒绝、参数覆盖不影响主检测器、
+检测器缓存命中、脚本任务启动/日志 cursor/停止进程树/并发上限）。
 
 ## 部署要点（对应设计文档第 8 节）
 

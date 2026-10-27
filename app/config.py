@@ -79,6 +79,17 @@ class Settings(BaseSettings):
     # 任务状态落盘目录：重启后未完成任务置 FAILED（原因：服务重启）
     batch_state_dir: str = "data/batch_jobs"
 
+    # ---- 调试台（本地开发工具，非对外业务能力）----
+    # 调试页可浏览数据集图片、用任意阈值试跑推理，还能触发训练/评估/导出脚本；
+    # 当前阶段接口无鉴权（设计文档 7.2），生产部署务必设 false
+    debug_page_enabled: bool = True
+    # 调试页数据集根目录；空 = 读 configs/train.yaml 的 dataset.root（缺省 datasets）
+    debug_dataset_dir: str = ""
+    # 脚本任务日志落盘目录（data/ 不入库，仅用于事后排查）
+    debug_job_dir: str = "data/debug_jobs"
+    # 同时运行的脚本任务上限：训练会吃满 GPU/CPU，默认只允许 1 个
+    debug_max_running_jobs: int = 1
+
     # ---- 其他 ----
     log_level: str = "INFO"
 

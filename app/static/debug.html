@@ -1,0 +1,1562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>调试台 · 行李箱部件识别</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --panel-soft: #fbfcfd;
+    --border: #e3e6ea;
+    --border-strong: #cfd4da;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --accent: #2563eb;
+    --accent-soft: #eef3ff;
+    --danger: #d9251d;
+    --warn: #9a6700;
+    --ok: #1a7f37;
+    --mono: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  /* hidden 属性必须压过 .btn { display:inline-flex } 这类声明式样式，
+     否则「停止任务」「mock 警告条」这类靠 hidden 切换的元素会一直显示 */
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3 { margin: 0; font-weight: 600; }
+  button { font: inherit; color: inherit; }
+  a { color: var(--accent); text-decoration: none; }
+  code, kbd, .mono { font-family: var(--mono); }
+
+  /* ---- 顶栏 ---- */
+  header.topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; gap: 18px;
+    padding: 10px 18px;
+    background: rgba(255,255,255,.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand .logo {
+    width: 30px; height: 30px; border-radius: 8px;
+    display: grid; place-items: center;
+    background: var(--accent-soft); font-size: 16px;
+  }
+  .brand h1 { font-size: 14px; letter-spacing: .02em; }
+  .brand small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+  .pill-row { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px;
+    background: var(--panel-soft); border: 1px solid var(--border);
+    font-size: 11.5px; color: var(--muted); white-space: nowrap;
+  }
+  .pill b { color: var(--text); font-weight: 600; }
+  .pill.ok { border-color: #beddc8; background: #f1f8f3; color: var(--ok); }
+  .pill.warn { border-color: #efdcae; background: #fdf8ec; color: var(--warn); }
+  .head-actions { display: flex; gap: 8px; }
+
+  /* ---- 提示条 ---- */
+  .banner {
+    display: flex; gap: 8px; align-items: center;
+    margin: 10px 18px 0; padding: 8px 12px;
+    border: 1px solid #efdcae; background: #fdf8ec; color: var(--warn);
+    border-radius: var(--radius); font-size: 12.5px;
+  }
+
+  /* ---- 页签 ---- */
+  nav.tabs {
+    display: flex; gap: 2px; padding: 8px 18px 0;
+    position: sticky; top: 51px; z-index: 15;
+    background: var(--bg);
+  }
+  nav.tabs button {
+    position: relative;
+    padding: 8px 14px 9px; border: 0; background: none; cursor: pointer;
+    color: var(--muted); border-radius: 8px 8px 0 0; font-size: 13px;
+  }
+  nav.tabs button:hover { color: var(--text); background: #eef0f3; }
+  nav.tabs button.active { color: var(--accent); font-weight: 600; background: var(--panel); }
+  nav.tabs button.active::after {
+    content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px;
+    background: var(--accent); border-radius: 2px;
+  }
+  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 5px; vertical-align: 1px; }
+  .dot.pulse { animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
+
+  main { padding: 12px 18px 28px; }
+  .panel[hidden] { display: none; }
+  .split { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 12px; align-items: start; }
+  @media (max-width: 1080px) { .split { grid-template-columns: 1fr; } }
+  .col-left { display: flex; flex-direction: column; gap: 12px; align-self: start; }
+  .col-right { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 12px; }
+  @media (max-width: 1280px) { .grid2 { grid-template-columns: 1fr; } }
+
+  /* ---- 卡片 ---- */
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 12px;
+  }
+  .card-title {
+    display: flex; align-items: center; gap: 8px; justify-content: space-between;
+    font-size: 12px; font-weight: 600; color: #374151; margin-bottom: 10px;
+    letter-spacing: .02em;
+  }
+  .hint { font-weight: 400; color: var(--muted); font-size: 11.5px; }
+  .muted { color: var(--muted); }
+
+  /* ---- 表单控件 ---- */
+  .field { margin-bottom: 11px; }
+  .field-label {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: var(--muted); margin-bottom: 4px;
+  }
+  .field-label output { font-family: var(--mono); color: var(--text); }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  input[type="text"], input[type="number"], select {
+    width: 100%; padding: 6px 8px; font: inherit; color: var(--text);
+    background: var(--panel); border: 1px solid var(--border-strong); border-radius: 7px;
+    outline: none;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+  .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .row.spread { justify-content: space-between; }
+  .check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #374151; cursor: pointer; }
+  .check input { accent-color: var(--accent); }
+  .check.small { font-size: 11.5px; color: var(--muted); }
+  .btns { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 7px; border: 1px solid var(--border-strong);
+    background: var(--panel); cursor: pointer; font-size: 12.5px; white-space: nowrap;
+  }
+  .btn:hover { border-color: #b9c0c8; background: #f7f8fa; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: #1d4ed8; }
+  .btn.primary[disabled] { opacity: .6; cursor: progress; }
+  .btn.danger { color: var(--danger); border-color: #f0c2bf; background: #fdf3f2; }
+  .btn.danger:hover { background: #fbe7e5; }
+  .btn.small { padding: 3px 9px; font-size: 11.5px; }
+  .btn.ghost { background: transparent; }
+  .linkbtn { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font-size: inherit; }
+  .linkbtn:hover { text-decoration: underline; }
+  kbd {
+    padding: 0 4px; border: 1px solid var(--border-strong); border-bottom-width: 2px;
+    border-radius: 4px; background: #fff; font-size: 10.5px; color: var(--muted);
+  }
+  .segmented {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    background: #eef0f3; border-radius: 8px; padding: 3px; margin-bottom: 12px;
+  }
+  .segmented button {
+    padding: 6px 4px; border: 0; border-radius: 6px; background: none; cursor: pointer;
+    color: var(--muted); font-size: 12px;
+  }
+  .segmented button.active { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
+
+  /* ---- 图片投放 ---- */
+  .dropzone {
+    border: 1.5px dashed var(--border-strong); border-radius: 9px;
+    padding: 16px 12px; text-align: center; color: var(--muted); font-size: 12px;
+    background: var(--panel-soft); transition: border-color .15s, background .15s;
+  }
+  .dropzone.drag { border-color: var(--accent); background: var(--accent-soft); }
+  .dz-main { color: #374151; margin-bottom: 4px; }
+  .dz-sub { font-size: 11.5px; }
+  .source-line {
+    margin-top: 8px; padding: 5px 8px; border-radius: 6px; background: var(--panel-soft);
+    border: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px;
+    color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* ---- 画布 ---- */
+  .canvas-card { padding: 10px; }
+  .canvas-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+  .legend { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px 2px 6px; border-radius: 999px; font-size: 11.5px;
+    border: 1px solid var(--border); background: var(--panel); cursor: pointer; user-select: none;
+  }
+  .chip.off { opacity: .38; text-decoration: line-through; }
+  .chip .swatch { width: 8px; height: 8px; border-radius: 2px; }
+  .timing { display: flex; gap: 6px; flex-wrap: wrap; }
+  .canvas-wrap {
+    position: relative; min-height: 320px; border-radius: 8px;
+    background:
+      linear-gradient(45deg, #f0f2f4 25%, transparent 25%) -8px 0/16px 16px,
+      linear-gradient(-45deg, #f0f2f4 25%, transparent 25%) -8px 0/16px 16px,
+      linear-gradient(45deg, transparent 75%, #f0f2f4 75%) -8px 0/16px 16px,
+      linear-gradient(-45deg, transparent 75%, #f0f2f4 75%) -8px 0/16px 16px,
+      #fafbfc;
+    display: grid; place-items: center; overflow: hidden; padding: 10px;
+  }
+  #canvas { display: block; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.12); cursor: crosshair; }
+  #canvas[hidden] { display: none; }
+  .empty { color: var(--muted); font-size: 12.5px; }
+  .tooltip {
+    position: absolute; z-index: 5; pointer-events: none;
+    padding: 4px 7px; border-radius: 6px; font-size: 11.5px; line-height: 1.45;
+    background: rgba(31,35,40,.92); color: #fff; font-family: var(--mono);
+    max-width: 280px;
+  }
+
+  /* ---- 表格 ---- */
+  .table-wrap { max-height: 260px; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #f0f2f4; white-space: nowrap; }
+  th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 500; font-size: 11.5px; }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  tbody tr:hover { background: #fafbfc; }
+  .class-chip { display: inline-flex; align-items: center; gap: 5px; }
+  .class-chip .swatch { width: 7px; height: 7px; border-radius: 2px; }
+  .neg { color: var(--danger); }
+  .pos { color: var(--ok); }
+
+  dl.kv { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 3px 8px; margin: 0; font-size: 11.5px; }
+  dl.kv dt { color: var(--muted); }
+  dl.kv dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+
+  .details summary { cursor: pointer; font-size: 12px; font-weight: 600; color: #374151; }
+  pre.code {
+    margin: 8px 0 0; padding: 10px; background: var(--panel-soft); border: 1px solid var(--border);
+    border-radius: 8px; max-height: 320px; overflow: auto; font-size: 11.5px; line-height: 1.5;
+  }
+
+  /* ---- 任务 ---- */
+  .task-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
+  .task-item {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 8px;
+    padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--panel-soft); cursor: pointer; text-align: left;
+  }
+  .task-item:hover { border-color: var(--border-strong); }
+  .task-item.active { border-color: var(--accent); background: var(--accent-soft); }
+  .task-item .k { font-size: 12px; font-weight: 600; }
+  .task-item .m { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+  .badge { padding: 0 7px; border-radius: 999px; font-size: 10.5px; line-height: 18px; border: 1px solid transparent; }
+  .badge.RUNNING, .badge.PENDING { background: var(--accent-soft); color: var(--accent); border-color: #c9d8ff; }
+  .badge.SUCCEEDED { background: #f1f8f3; color: var(--ok); border-color: #beddc8; }
+  .badge.FAILED { background: #fdf3f2; color: var(--danger); border-color: #f0c2bf; }
+  .badge.CANCELLED { background: #f3f4f6; color: var(--muted); border-color: var(--border-strong); }
+  .log-card { padding: 0; overflow: hidden; }
+  .log-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .log-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .log-actions { display: flex; align-items: center; gap: 10px; }
+  .log {
+    height: min(62vh, 620px); overflow: auto; padding: 10px 12px;
+    background: #fbfcfd; font-family: var(--mono); font-size: 11.5px; line-height: 1.6;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .log .ln { padding: 0 2px; border-radius: 3px; }
+  .log .ln.err { color: var(--danger); background: #fdf3f2; }
+  .log .ln.warn { color: var(--warn); }
+  .log .ln.sys { color: var(--accent); }
+  .log .empty { padding: 20px 4px; }
+
+  /* ---- 数据集 ---- */
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .toolbar input[type="text"] { width: 220px; }
+  .toolbar select { width: auto; }
+  .dataset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+  .ds-card {
+    border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--panel);
+    cursor: pointer; padding: 0; text-align: left;
+  }
+  .ds-card:hover { border-color: var(--accent); box-shadow: 0 2px 10px rgba(37,99,235,.10); }
+  .ds-thumb { display: block; width: 100%; height: 118px; object-fit: cover; background: #eef0f3; }
+  .ds-meta { padding: 6px 8px; }
+  .ds-name { font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ds-sub { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
+  .pager { display: flex; align-items: center; gap: 10px; justify-content: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
+
+  /* ---- 环境 ---- */
+  .env-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; align-items: start; }
+  .env-grid .card { padding: 12px; }
+  .env-list { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 3px 10px; margin: 0; font-size: 11.5px; }
+  .env-list dt { color: var(--muted); }
+  .env-list dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+  .model-item { padding: 8px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; background: var(--panel-soft); }
+  .model-item:last-child { margin-bottom: 0; }
+  .file-row { display: flex; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: 11px; }
+  .log-empty { color: var(--muted); }
+
+  /* ---- toast ---- */
+  #toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 12px);
+    background: #1f2328; color: #fff; padding: 8px 14px; border-radius: 8px;
+    font-size: 12.5px; opacity: 0; pointer-events: none; transition: all .18s; z-index: 99;
+    max-width: min(620px, 90vw);
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+  #toast.bad { background: #8f1d16; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">🧳</span>
+    <div>
+      <h1>调试台</h1>
+      <small>行李箱部件识别 · 训练 / 推理联调</small>
+    </div>
+  </div>
+  <div class="pill-row" id="serverPills"><span class="pill">读取环境…</span></div>
+  <div class="head-actions">
+    <button class="btn ghost" id="btnRefreshEnv">刷新环境</button>
+    <a class="btn ghost" href="/docs" target="_blank" rel="noreferrer">API 文档</a>
+  </div>
+</header>
+
+<div class="banner" id="banner" hidden></div>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="infer" class="active">推理调试</button>
+  <button data-tab="tasks">训练 / 评估 / 导出 <span class="dot" id="taskDot" hidden></span></button>
+  <button data-tab="data">数据集</button>
+  <button data-tab="env">环境信息</button>
+</nav>
+
+<main>
+  <!-- ================= 推理调试 ================= -->
+  <section class="panel" id="tab-infer">
+    <div class="split">
+      <aside class="col-left">
+        <div class="card">
+          <div class="card-title">图片来源 <span class="hint">支持拖拽</span></div>
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="fileInput" accept="image/*" hidden />
+            <div class="dz-main">拖入图片，或 <button class="linkbtn" id="btnPick">选择文件</button></div>
+            <div class="dz-sub">也可在「数据集」页签点选带 GT 的样本</div>
+          </div>
+          <div class="source-line" id="sourceLine">未选择图片</div>
+          <div class="row" style="margin-top:8px">
+            <label class="check"><input type="checkbox" id="chkGT" checked /> GT 虚线</label>
+            <label class="check"><input type="checkbox" id="chkAuto" checked /> 换图自动推理</label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">推理参数 <span class="hint">只影响本页</span></div>
+          <div class="field">
+            <div class="field-label"><span>置信度 conf</span><output id="confOut">0.25</output></div>
+            <input type="range" id="conf" min="0.01" max="0.95" step="0.01" value="0.25" />
+          </div>
+          <div class="field">
+            <div class="field-label"><span>NMS IoU</span><output id="iouOut">0.70</output></div>
+            <input type="range" id="iou" min="0.1" max="0.95" step="0.01" value="0.7" />
+          </div>
+          <div class="field">
+            <div class="field-label"><span>推理分辨率 imgsz</span></div>
+            <select id="imgsz">
+              <option value="">跟随服务配置</option>
+              <option value="640">640</option>
+              <option value="960">960</option>
+              <option value="1280">1280</option>
+              <option value="1600">1600</option>
+              <option value="1920">1920</option>
+            </select>
+          </div>
+          <div class="row">
+            <label class="check"><input type="checkbox" id="twoStage" /> 两阶段裁剪</label>
+            <label class="check"><input type="checkbox" id="associate" /> 部件-箱体关联</label>
+          </div>
+          <div class="btns">
+            <button class="btn primary" id="btnRun">运行推理 <kbd>Ctrl</kbd>+<kbd>↵</kbd></button>
+            <button class="btn ghost" id="btnReload" title="清空缓存并重新扫描 models/ 下的权重">重新发现模型</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">本次推理</div>
+          <dl class="kv" id="detectorKv"><dt>状态</dt><dd>尚未运行</dd></dl>
+        </div>
+      </aside>
+
+      <section class="col-right">
+        <div class="card canvas-card">
+          <div class="canvas-head">
+            <div class="legend" id="legend"></div>
+            <div class="timing" id="timing"></div>
+          </div>
+          <div class="canvas-wrap" id="canvasWrap">
+            <div class="empty" id="canvasEmpty">选择图片后点「运行推理」</div>
+            <canvas id="canvas" hidden></canvas>
+            <div class="tooltip" id="tooltip" hidden></div>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-title">预测 / GT 对比 <span class="hint" id="compareHint"></span></div>
+            <div id="compareBox" class="muted">—</div>
+          </div>
+          <div class="card">
+            <div class="card-title">检测明细 <span class="hint" id="detCount"></span></div>
+            <div class="table-wrap">
+              <table id="detTable">
+                <thead><tr><th>类别</th><th class="num">置信度</th><th class="num">宽×高</th><th class="num">x1, y1</th></tr></thead>
+                <tbody><tr><td colspan="4" class="muted">—</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <details class="card">
+          <summary>原始响应 JSON</summary>
+          <pre class="code" id="rawJson">—</pre>
+        </details>
+      </section>
+    </div>
+  </section>
+
+  <!-- ================= 任务 ================= -->
+  <section class="panel" id="tab-tasks" hidden>
+    <div class="split">
+      <aside class="col-left">
+        <div class="card">
+          <div class="card-title">新建任务</div>
+          <div class="segmented" id="kindSeg">
+            <button data-kind="train" class="active">训练</button>
+            <button data-kind="evaluate">评估</button>
+            <button data-kind="export">导出 ONNX</button>
+          </div>
+
+          <div id="formTrain">
+            <div class="field">
+              <div class="field-label"><span>epochs（留空用配置 100）</span></div>
+              <input type="number" id="epochs" min="1" max="500" placeholder="例：1 快速跑通链路" />
+            </div>
+            <div class="field">
+              <div class="field-label"><span>batch</span></div>
+              <input type="number" id="batch" min="1" max="256" placeholder="例：16" />
+            </div>
+            <div class="field">
+              <div class="field-label"><span>imgsz</span></div>
+              <input type="number" id="trainImgsz" min="320" max="3840" step="32" placeholder="例：1280" />
+            </div>
+            <div class="field">
+              <div class="field-label"><span>device</span></div>
+              <input type="text" id="device" placeholder="auto / cpu / 0 / cuda:0" />
+            </div>
+            <div class="row">
+              <label class="check"><input type="checkbox" id="resume" /> --resume</label>
+              <label class="check"><input type="checkbox" id="trainRandom" /> --allow-random-split</label>
+            </div>
+          </div>
+
+          <div id="formEvaluate" hidden>
+            <div class="field">
+              <div class="field-label"><span>split</span></div>
+              <select id="evalSplit">
+                <option value="test" selected>test</option>
+                <option value="val">val</option>
+                <option value="train">train</option>
+              </select>
+            </div>
+            <div class="field">
+              <div class="field-label"><span>weights（留空自动发现最新）</span></div>
+              <input type="text" id="evalWeights" placeholder="models/suitcase-parts-v1/weights/best.pt" />
+            </div>
+            <div class="row">
+              <label class="check"><input type="checkbox" id="evalRandom" /> --allow-random-split</label>
+            </div>
+          </div>
+
+          <div id="formExport" hidden>
+            <div class="field">
+              <div class="field-label"><span>导出头</span></div>
+              <select id="exportHead">
+                <option value="one-to-many" selected>one-to-many（需 NMS）</option>
+                <option value="end-to-end">end-to-end（无 NMS）</option>
+              </select>
+            </div>
+            <div class="field">
+              <div class="field-label"><span>imgsz（留空取 meta/config）</span></div>
+              <input type="number" id="exportImgsz" min="320" max="3840" step="32" placeholder="例：1280" />
+            </div>
+            <div class="field">
+              <div class="field-label"><span>weights（留空自动发现最新）</span></div>
+              <input type="text" id="exportWeights" placeholder="models/suitcase-parts-v1/weights/best.pt" />
+            </div>
+            <div class="row">
+              <label class="check"><input type="checkbox" id="noDynamic" /> --no-dynamic</label>
+            </div>
+          </div>
+
+          <div class="btns">
+            <button class="btn primary" id="btnStartTask">启动任务</button>
+            <button class="btn ghost" id="btnRefreshTasks">刷新列表</button>
+          </div>
+          <pre class="code" id="cmdPreview" style="max-height:150px">—</pre>
+        </div>
+
+        <div class="card">
+          <div class="card-title">任务记录 <span class="hint">最多保留 20 条</span></div>
+          <div class="task-list" id="taskList"><div class="muted">暂无任务</div></div>
+        </div>
+      </aside>
+
+      <section class="col-right">
+        <div class="card log-card">
+          <div class="log-head">
+            <div class="log-meta">
+              <span id="logTitle">未选择任务</span>
+              <span class="badge" id="logStatus" hidden></span>
+              <span class="muted mono" id="logMeta"></span>
+            </div>
+            <div class="log-actions">
+              <label class="check small"><input type="checkbox" id="autoScroll" checked /> 自动滚动</label>
+              <a class="btn ghost small" id="btnDownloadLog" hidden>下载日志</a>
+              <button class="btn danger small" id="btnStopTask" hidden>停止任务</button>
+            </div>
+          </div>
+          <div class="log" id="logView"><div class="empty">在左侧启动任务后，这里实时输出训练/评估/导出日志。</div></div>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- ================= 数据集 ================= -->
+  <section class="panel" id="tab-data" hidden>
+    <div class="card">
+      <div class="toolbar">
+        <input type="text" id="dsQuery" placeholder="按文件名过滤，如 batch01" />
+        <select id="dsSplit"><option value="">原始目录</option></select>
+        <button class="btn" id="btnDsReload">刷新</button>
+        <span class="hint" id="dsSummary"></span>
+      </div>
+      <div class="dataset-grid" id="datasetGrid"></div>
+      <div class="pager">
+        <button class="btn small" id="dsPrev">上一页</button>
+        <span id="dsPage">—</span>
+        <button class="btn small" id="dsNext">下一页</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 环境 ================= -->
+  <section class="panel" id="tab-env" hidden>
+    <div class="env-grid" id="envGrid"></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ *
+ * 状态
+ * ------------------------------------------------------------------ */
+const state = {
+  env: null,
+  classes: [],
+  classMap: new Map(),
+  hiddenClasses: new Set(),
+  image: null,            // HTMLImageElement
+  sourceKind: "",         // upload | dataset
+  file: null,
+  datasetPath: "",
+  gt: null,               // {exists, boxes:[{class_id,cx,cy,w,h}]}
+  result: null,           // 服务端 result
+  detector: null,
+  running: false,
+  kind: "train",
+  taskId: "",
+  taskCursor: 0,
+  taskInfo: null,
+  pollTimer: null,
+  dsOffset: 0,
+  dsLimit: 48,
+  dsTotal: 0,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+const canvas = $("#canvas");
+const ctx = canvas.getContext("2d");
+const logView = $("#logView");
+
+/* ------------------------------------------------------------------ *
+ * 基础工具
+ * ------------------------------------------------------------------ */
+function toast(message, bad = false) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.className = "show" + (bad ? " bad" : "");
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => { el.className = ""; }, 3200);
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, options);
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch (_) { /* 非 JSON（如日志下载） */ }
+  if (!res.ok) {
+    const detail = body && (body.message || body.detail);
+    let message;
+    if (typeof detail === "string") {
+      message = detail;
+    } else if (Array.isArray(detail)) {
+      // FastAPI 参数校验错误：只取 loc + msg，避免整段 JSON 糊在 toast 上
+      message = detail.map((d) => `${(d.loc || []).slice(-1)[0]}: ${d.msg}`).join("；");
+    } else {
+      message = detail ? JSON.stringify(detail) : `${res.status} ${res.statusText}`;
+    }
+    throw new Error(message);
+  }
+  return body && Object.prototype.hasOwnProperty.call(body, "data") ? body.data : body;
+}
+
+const fmt = (v, digits = 2) => (v === null || v === undefined ? "—" : Number(v).toFixed(digits));
+const rgb = (color) => `rgb(${color[0]}, ${color[1]}, ${color[2]})`;
+const rgba = (color, a) => `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${a})`;
+
+function classMeta(id) {
+  return state.classMap.get(id) || { name: `class_${id}`, cn_name: "", color: [160, 160, 160], stage: 1 };
+}
+
+function durationText(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (h) return `${h}h${String(m).padStart(2, "0")}m`;
+  if (m) return `${m}m${String(sec).padStart(2, "0")}s`;
+  return `${sec}s`;
+}
+
+/* ------------------------------------------------------------------ *
+ * 页签
+ * ------------------------------------------------------------------ */
+function switchTab(name) {
+  $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  $$(".panel").forEach((p) => { p.hidden = p.id !== `tab-${name}`; });
+  if (name === "env" && !state.env) loadEnv();
+  if (name === "data" && !state.dsTotal) loadDataset();
+  if (name === "infer") requestAnimationFrame(renderCanvas);
+}
+
+$("#tabs").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-tab]");
+  if (btn) switchTab(btn.dataset.tab);
+});
+
+/* ------------------------------------------------------------------ *
+ * 环境信息
+ * ------------------------------------------------------------------ */
+async function loadEnv() {
+  try {
+    const env = await api("/api/v1/debug/env");
+    state.env = env;
+    state.classes = env.classes || [];
+    state.classMap = new Map(state.classes.map((c) => [c.id, c]));
+
+    renderPills();
+    renderBanner();
+    renderLegend();
+    renderEnv();
+    renderSplitOptions();
+
+    // 首次进入：滑杆取服务配置（之后就是用户自己的调试参数）
+    if (!loadEnv._inited) {
+      const server = env.server || {};
+      if (typeof server.conf_threshold === "number") $("#conf").value = server.conf_threshold;
+      if (typeof server.iou_threshold === "number") $("#iou").value = server.iou_threshold;
+      $("#twoStage").checked = !!server.two_stage;
+      $("#associate").checked = !!server.associate;
+      if (server.imgsz) {
+        const opt = Array.from($("#imgsz").options).find((o) => o.value === String(server.imgsz));
+        if (opt) $("#imgsz").value = String(server.imgsz);
+      }
+      syncOutputs();
+      loadEnv._inited = true;
+    }
+  } catch (err) {
+    $("#serverPills").innerHTML = `<span class="pill warn">环境读取失败：${escapeHtml(err.message)}</span>`;
+    toast(`读取环境失败：${err.message}`, true);
+  }
+}
+
+function renderPills() {
+  const env = state.env || {};
+  const server = env.server || {};
+  const gpu = env.gpu || {};
+  const pills = [
+    `<span class="pill ${server.backend === "mock" ? "warn" : "ok"}">backend <b>${escapeHtml(server.backend || "?")}</b>${
+      server.configured_backend && server.configured_backend !== server.backend ? `（配置 ${escapeHtml(server.configured_backend)}）` : ""
+    }</span>`,
+    `<span class="pill">model <b>${escapeHtml(server.model_version || "—")}</b></span>`,
+    `<span class="pill">device <b>${escapeHtml(gpu.cuda_available ? `cuda (${gpu.device_count})` : "cpu")}</b></span>`,
+    `<span class="pill">imgsz <b>${server.imgsz || "—"}</b></span>`,
+    `<span class="pill">conf <b>${fmt(server.conf_threshold)}</b> · iou <b>${fmt(server.iou_threshold)}</b></span>`,
+    `<span class="pill">classes <b>${env.classes_version || "—"}</b></span>`,
+  ];
+  $("#serverPills").innerHTML = pills.join("");
+}
+
+function renderBanner() {
+  const env = state.env || {};
+  const server = env.server || {};
+  const banner = $("#banner");
+  if (server.backend === "mock") {
+    banner.hidden = false;
+    banner.innerHTML = `<span>⚠️</span><span>当前为 <b>mock 后端</b>：未发现模型权重，页面上的检测框是确定性假数据，只用于验证链路。把 <code>best.pt</code> / <code>model.onnx</code> 放进 <code>models/&lt;版本&gt;/weights/</code> 后点「重新发现模型」。</span>`;
+    return;
+  }
+  banner.hidden = true;
+}
+
+function renderSplitOptions() {
+  const splits = (state.env?.dataset?.splits) || {};
+  const sel = $("#dsSplit");
+  const current = sel.value;
+  sel.innerHTML = `<option value="">原始目录</option>` +
+    Object.keys(splits).map((s) => `<option value="${s}">${s}（${splits[s].images}）</option>`).join("");
+  if (current) sel.value = current;
+}
+
+function renderEnv() {
+  const env = state.env || {};
+  const rt = env.runtime || {}, pkgs = env.packages || {}, gpu = env.gpu || {};
+  const ds = env.dataset || {}, models = env.models || [], he = env.hard_examples || {};
+  const cfg = env.train_config || {}, server = env.server || {}, dbg = env.debug || {};
+
+  const pkgRows = Object.entries(pkgs)
+    .map(([k, v]) => `<dt>${k}</dt><dd>${v ? escapeHtml(v) : '<span class="muted">未安装</span>'}</dd>`)
+    .join("");
+
+  const splitRows = Object.entries(ds.splits || {})
+    .map(([s, v]) => `<dt>${s}</dt><dd>${v.images} 图 / ${v.labels} 标注</dd>`).join("")
+    || `<dt>划分</dt><dd class="muted">尚未划分</dd>`;
+
+  const modelHtml = models.length ? models.map((m) => {
+    const files = (m.weights || []).map((w) =>
+      `<div class="file-row"><span>${escapeHtml(w.name)}</span><span class="muted">${w.size_mb} MB · ${escapeHtml(w.modified || "")}</span></div>`
+    ).join("") || `<div class="muted" style="font-size:11px">无权重文件（只有 meta）</div>`;
+    const metrics = m.metrics_val
+      ? `mAP50 ${fmt(m.metrics_val.mAP50, 3)} · mAP50-95 ${fmt(m.metrics_val.mAP50_95, 3)}`
+      : "无验证指标";
+    return `<div class="model-item">
+      <div class="file-row"><b>${escapeHtml(m.version || m.dir)}</b><span class="muted">imgsz ${m.imgsz || "—"}</span></div>
+      <div class="file-row"><span class="muted">${escapeHtml(metrics)}</span><span class="muted">${escapeHtml((m.onnx && m.onnx.head) || "")}</span></div>
+      ${files}
+    </div>`;
+  }).join("") : `<div class="muted">models/ 下暂无权重（训练完成后出现在这里）</div>`;
+
+  const heRows = Object.entries(he.buckets || {}).flatMap(([bucket, classes]) =>
+    Object.entries(classes).map(([cls, n]) => `<dt>${escapeHtml(bucket)}</dt><dd>${escapeHtml(cls)} · ${n}</dd>`)
+  ).join("") || `<dt>难例库</dt><dd class="muted">空</dd>`;
+
+  const trainCfg = cfg.train || {}, modelCfg = cfg.model || {}, expCfg = cfg.experiment || {},
+        exportCfg = cfg.export || {}, evalCfg = cfg.eval || {};
+
+  const cards = [
+    card("运行环境", kvHtml({
+      "Python": rt.python, "解释器": rt.executable, "平台": rt.platform,
+      "仓库根": rt.root, "工作目录": rt.cwd,
+    })),
+    card("依赖版本", `<dl class="env-list">${pkgRows}</dl>`),
+    card("图形硬件", kvHtml({
+      "torch": gpu.torch || "未安装",
+      "CUDA 可用": gpu.cuda_available ? "是" : "否",
+      "CUDA 版本": gpu.cuda_version || "—",
+      "设备数": gpu.device_count ?? 0,
+      "设备": (gpu.devices || []).join(" / ") || "—",
+      "备注": gpu.error || "",
+    })),
+    card("数据集", `<dl class="env-list">
+      <dt>图片目录</dt><dd>${escapeHtml(ds.images_dir || "")}</dd>
+      <dt>标注目录</dt><dd>${escapeHtml(ds.labels_dir || "")}</dd>
+      <dt>原始图片</dt><dd>${ds.flat_images ?? 0}（有标注 ${ds.labeled ?? 0}，背景图 ${ds.empty_labels ?? 0}）</dd>
+      <dt>缺标注</dt><dd>${ds.unlabeled ?? 0}</dd>
+      ${splitRows}
+    </dl>${(ds.unlabeled_samples || []).length ? `<div class="hint" style="margin-top:6px">缺标注示例：${escapeHtml((ds.unlabeled_samples || []).slice(0, 8).join(", "))}</div>` : ""}`),
+    card(`模型版本（${models.length}）`, modelHtml),
+    card("训练配置", `<dl class="env-list">
+      <dt>实验名</dt><dd>${escapeHtml(expCfg.name || "—")}</dd>
+      <dt>规模</dt><dd>${escapeHtml(modelCfg.variant || "—")} · imgsz ${modelCfg.imgsz ?? "—"}</dd>
+      <dt>预训练</dt><dd>${escapeHtml(expCfg.base_weights || "（由 variant 推导）")}</dd>
+      <dt>epochs</dt><dd>${trainCfg.epochs ?? "—"} · batch ${trainCfg.batch ?? "—"} · device ${escapeHtml(trainCfg.device || "auto")}</dd>
+      <dt>导出头</dt><dd>${escapeHtml(exportCfg.head || "one-to-many")}</dd>
+      <dt>目标线</dt><dd>mAP50 ≥ ${(evalCfg.targets || {}).map50 ?? "—"}</dd>
+    </dl>`),
+    card("服务配置", kvHtml({
+      "backend": server.backend, "配置 backend": server.configured_backend,
+      "model_path": server.model_path || "（自动发现）",
+      "权重文件": server.model_file || "（未加载）",
+      "model_version": server.model_version || "（自动）", "device": server.device,
+      "imgsz": server.imgsz, "conf": server.conf_threshold, "iou": server.iou_threshold,
+      "two_stage": String(server.two_stage), "associate": String(server.associate),
+      "并发上限": server.inference_concurrency, "难例捕获": String(server.hard_example_capture),
+    })),
+    card(`难例库（${he.total ?? 0}）`, `<dl class="env-list">${heRows}</dl>
+      <div class="hint" style="margin-top:6px">调试推理不写难例库；这里只统计业务链路捕获的样本。</div>`),
+    card("调试台", kvHtml({
+      "日志目录": dbg.job_dir, "并发任务上限": dbg.max_running_jobs,
+      "调试数据集": ds.images_dir, "关闭方式": "SUITCASE_DEBUG_PAGE_ENABLED=false",
+    })),
+  ];
+  $("#envGrid").innerHTML = cards.join("");
+}
+
+function card(title, body) {
+  return `<div class="card"><div class="card-title">${escapeHtml(title)}</div>${body}</div>`;
+}
+
+function kvHtml(obj) {
+  return `<dl class="env-list">` + Object.entries(obj)
+    .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${v === "" || v === null || v === undefined ? '<span class="muted">—</span>' : escapeHtml(String(v))}</dd>`)
+    .join("") + `</dl>`;
+}
+
+function escapeHtml(text) {
+  return String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/* ------------------------------------------------------------------ *
+ * 图片与推理
+ * ------------------------------------------------------------------ */
+function syncOutputs() {
+  $("#confOut").textContent = Number($("#conf").value).toFixed(2);
+  $("#iouOut").textContent = Number($("#iou").value).toFixed(2);
+}
+
+["#conf", "#iou"].forEach((sel) => $(sel).addEventListener("input", () => {
+  syncOutputs();
+  if (state.result) renderCanvas();  // 只重画框，框数据仍是上一次推理的
+}));
+
+$("#chkGT").addEventListener("change", renderCanvas);
+$("#btnPick").addEventListener("click", () => $("#fileInput").click());
+$("#fileInput").addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (file) setImageFromFile(file);
+});
+
+const dropzone = $("#dropzone");
+["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
+  e.preventDefault(); dropzone.classList.add("drag");
+}));
+["dragleave", "drop"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
+  e.preventDefault(); dropzone.classList.remove("drag");
+}));
+dropzone.addEventListener("drop", (e) => {
+  const file = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (file) setImageFromFile(file);
+});
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("图片加载失败"));
+    img.src = url;
+  });
+}
+
+function resetResult() {
+  // 换图时先清掉上一张的结果：否则 GT / 明细表会拿新图和旧预测对比，看着像误检
+  state.result = null;
+  state.detector = null;
+  $("#detTable").querySelector("tbody").innerHTML = `<tr><td colspan="4" class="muted">—</td></tr>`;
+  $("#detCount").textContent = "";
+  $("#timing").innerHTML = "";
+  $("#compareBox").innerHTML = `<span class="muted">—</span>`;
+  $("#compareHint").textContent = "";
+  $("#rawJson").textContent = "—";
+  $("#detectorKv").innerHTML = `<dt>状态</dt><dd>尚未运行</dd>`;
+}
+
+async function setImageFromFile(file) {
+  state.file = file;
+  state.datasetPath = "";
+  state.sourceKind = "upload";
+  state.gt = null;
+  resetResult();
+  $("#sourceLine").textContent = `上传：${file.name}`;
+  try {
+    const url = URL.createObjectURL(file);
+    state.image = await loadImage(url);
+    renderCanvas();
+    if ($("#chkAuto").checked) runInference();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function setImageFromDataset(path) {
+  state.file = null;
+  state.datasetPath = path;
+  state.sourceKind = "dataset";
+  state.gt = null;
+  resetResult();
+  $("#sourceLine").textContent = `数据集：${path}`;
+  try {
+    state.image = await loadImage(`/api/v1/debug/dataset/image?path=${encodeURIComponent(path)}`);
+    renderCanvas();
+    await loadGT(path);
+    if ($("#chkAuto").checked) runInference();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function loadGT(path) {
+  try {
+    const label = await api(`/api/v1/debug/dataset/label?path=${encodeURIComponent(path)}`);
+    state.gt = label && label.exists ? label : null;
+  } catch (_) {
+    state.gt = null;
+  }
+  renderCanvas();
+  renderCompare();
+}
+
+$("#btnRun").addEventListener("click", runInference);
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    // 只在推理页签生效，避免在训练日志页误触发推理
+    if ($("#tab-infer").hidden) return;
+    e.preventDefault();
+    runInference();
+  }
+});
+
+async function runInference() {
+  if (state.running) return;
+  if (!state.file && !state.datasetPath) { toast("先选择一张图片", true); return; }
+
+  const form = new FormData();
+  if (state.file) form.append("file", state.file);
+  else form.append("dataset_path", state.datasetPath);
+  form.append("conf", $("#conf").value);
+  form.append("iou", $("#iou").value);
+  if ($("#imgsz").value) form.append("imgsz", $("#imgsz").value);
+  form.append("two_stage", $("#twoStage").checked ? "true" : "false");
+  form.append("associate", $("#associate").checked ? "true" : "false");
+
+  state.running = true;
+  const btn = $("#btnRun");
+  btn.disabled = true;
+  btn.textContent = "推理中…";
+  try {
+    const data = await api("/api/v1/debug/infer", { method: "POST", body: form });
+    state.result = data.result;
+    state.detector = data.detector;
+    renderDetectorKv(data.detector, data.cache);
+    renderCanvas();
+    renderCompare();
+    renderDetections();
+    renderTiming();
+    $("#rawJson").textContent = JSON.stringify(data, null, 2);
+    if ((data.result.warnings || []).length) toast(data.result.warnings[0]);
+  } catch (err) {
+    toast(`推理失败：${err.message}`, true);
+  } finally {
+    state.running = false;
+    btn.disabled = false;
+    btn.innerHTML = '运行推理 <kbd>Ctrl</kbd>+<kbd>↵</kbd>';
+  }
+}
+
+$("#btnReload").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/v1/debug/detectors/reload", { method: "POST" });
+    toast(`已清空 ${data.cleared} 个检测器缓存，models/ 下现有 ${data.models.length} 个版本`);
+    await loadEnv();
+    if (state.image) runInference();
+  } catch (err) {
+    toast(`重新发现模型失败：${err.message}`, true);
+  }
+});
+
+function renderDetectorKv(det, cache) {
+  if (!det) return;
+  $("#detectorKv").innerHTML = [
+    ["backend", det.backend],
+    ["版本", det.model_version],
+    ["权重", det.model_file || "未加载（mock）"],
+    ["设备", det.device],
+    ["imgsz", det.imgsz],
+    ["conf / iou", `${fmt(det.conf_threshold)} / ${fmt(det.iou_threshold)}`],
+    ["两阶段", det.two_stage ? `开（外扩 ${fmt(det.crop_pad_ratio)}）` : "关"],
+    ["缓存", `${det.cache_hit ? "命中" : "新建"} · 加载 ${det.load_time_ms} ms · 队列 ${cache ? `${cache.size}/${cache.capacity}` : "—"}`],
+  ].map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(String(v))}</dd>`).join("");
+}
+
+function renderTiming() {
+  const r = state.result;
+  if (!r) { $("#timing").innerHTML = ""; return; }
+  $("#timing").innerHTML = [
+    `<span class="pill">推理 <b>${fmt(r.inference_time_ms)} ms</b></span>`,
+    `<span class="pill">端到端 <b>${fmt(r.total_time_ms)} ms</b></span>`,
+    `<span class="pill">${r.image_width}×${r.image_height}</span>`,
+    `<span class="pill">检测 <b>${(r.detections || []).length}</b></span>`,
+  ].join("");
+}
+
+/* ------------------------------------------------------------------ *
+ * 画布渲染
+ * ------------------------------------------------------------------ */
+function renderLegend() {
+  $("#legend").innerHTML = state.classes.map((c) => {
+    const off = state.hiddenClasses.has(c.id) ? " off" : "";
+    return `<span class="chip${off}" data-class="${c.id}" title="${escapeHtml(c.cn_name)}">
+      <span class="swatch" style="background:${rgb(c.color)}"></span>${escapeHtml(c.name)}</span>`;
+  }).join("");
+}
+
+$("#legend").addEventListener("click", (e) => {
+  const chip = e.target.closest(".chip");
+  if (!chip) return;
+  const id = Number(chip.dataset.class);
+  if (state.hiddenClasses.has(id)) state.hiddenClasses.delete(id);
+  else state.hiddenClasses.add(id);
+  renderLegend();
+  renderCanvas();
+  renderCompare();
+  renderDetections();
+});
+
+function renderCanvas() {
+  const img = state.image;
+  const empty = $("#canvasEmpty");
+  if (!img) {
+    canvas.hidden = true;
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+  canvas.hidden = false;
+
+  const wrap = $("#canvasWrap");
+  const maxW = Math.max(240, wrap.clientWidth - 24);
+  const maxH = Math.max(280, window.innerHeight - 380);
+  const scale = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight, 1);
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+  const dpr = window.devicePixelRatio || 1;
+
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const sx = w / img.naturalWidth;
+  const sy = h / img.naturalHeight;
+
+  // GT：虚线，先画在底层
+  if ($("#chkGT").checked && state.gt && state.gt.boxes) {
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.5;
+    for (const box of state.gt.boxes) {
+      const meta = classMeta(box.class_id);
+      if (state.hiddenClasses.has(box.class_id)) continue;
+      const x1 = (box.cx - box.w / 2) * img.naturalWidth * sx;
+      const y1 = (box.cy - box.h / 2) * img.naturalHeight * sy;
+      const bw = box.w * img.naturalWidth * sx;
+      const bh = box.h * img.naturalHeight * sy;
+      ctx.strokeStyle = rgba(meta.color, 0.95);
+      ctx.strokeRect(x1, y1, bw, bh);
+      ctx.fillStyle = "rgba(255,255,255,.86)";
+      const label = `GT ${meta.name}`;
+      ctx.font = "10px ui-monospace, monospace";
+      const tw = ctx.measureText(label).width;
+      ctx.fillRect(x1, Math.max(0, y1 - 13), tw + 6, 13);
+      ctx.fillStyle = rgba(meta.color, 1);
+      ctx.fillText(label, x1 + 3, Math.max(9, y1 - 3));
+    }
+    ctx.restore();
+  }
+
+  // 预测：实线 + 置信度标签
+  const dets = (state.result && state.result.detections) || [];
+  for (const det of dets) {
+    if (state.hiddenClasses.has(det.class_id)) continue;
+    const meta = classMeta(det.class_id);
+    const x1 = det.bbox[0] * sx, y1 = det.bbox[1] * sy;
+    const x2 = det.bbox[2] * sx, y2 = det.bbox[3] * sy;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = rgb(meta.color);
+    ctx.strokeRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
+
+    const label = `${meta.name} ${det.confidence.toFixed(2)}`;
+    ctx.font = "11px ui-monospace, monospace";
+    const tw = ctx.measureText(label).width;
+    const lh = 15;
+    let ly = y1 - lh;
+    if (ly < 0) ly = y2;  // 顶部放不下时贴框底
+    ctx.fillStyle = rgb(meta.color);
+    ctx.fillRect(x1, ly, tw + 8, lh);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(label, x1 + 4, ly + 11);
+  }
+}
+
+// 悬停查看检测详情
+canvas.addEventListener("mousemove", (e) => {
+  const tip = $("#tooltip");
+  const r = canvas.getBoundingClientRect();
+  if (!state.result || !state.image) { tip.hidden = true; return; }
+  const ix = (e.clientX - r.left) / r.width * state.image.naturalWidth;
+  const iy = (e.clientY - r.top) / r.height * state.image.naturalHeight;
+  let best = null;
+  for (const det of state.result.detections) {
+    const [x1, y1, x2, y2] = det.bbox;
+    if (ix >= x1 && ix <= x2 && iy >= y1 && iy <= y2) {
+      const area = (x2 - x1) * (y2 - y1);
+      if (!best || area < best.area) best = { det, area };
+    }
+  }
+  if (!best) { tip.hidden = true; return; }
+  const d = best.det;
+  const meta = classMeta(d.class_id);
+  tip.innerHTML = `${escapeHtml(meta.name)}<br>conf ${d.confidence.toFixed(3)} · id ${d.class_id}<br>${d.bbox.map((v) => Math.round(v)).join(", ")}`;
+  tip.hidden = false;
+  const wrapRect = $("#canvasWrap").getBoundingClientRect();
+  tip.style.left = `${Math.min(e.clientX - wrapRect.left + 12, wrapRect.width - 200)}px`;
+  tip.style.top = `${Math.max(6, e.clientY - wrapRect.top - 10)}px`;
+});
+canvas.addEventListener("mouseleave", () => { $("#tooltip").hidden = true; });
+
+/* ------------------------------------------------------------------ *
+ * 对比与明细
+ * ------------------------------------------------------------------ */
+function iou(a, b) {
+  const ix1 = Math.max(a[0], b[0]), iy1 = Math.max(a[1], b[1]);
+  const ix2 = Math.min(a[2], b[2]), iy2 = Math.min(a[3], b[3]);
+  const iw = Math.max(0, ix2 - ix1), ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  const areaA = Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
+  const areaB = Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const union = areaA + areaB - inter;
+  return union <= 0 ? 0 : inter / union;
+}
+
+function gtToPixel() {
+  const img = state.image;
+  if (!img || !state.gt || !state.gt.boxes) return [];
+  return state.gt.boxes.map((b) => ({
+    class_id: b.class_id,
+    bbox: [
+      (b.cx - b.w / 2) * img.naturalWidth,
+      (b.cy - b.h / 2) * img.naturalHeight,
+      (b.cx + b.w / 2) * img.naturalWidth,
+      (b.cy + b.h / 2) * img.naturalHeight,
+    ],
+  }));
+}
+
+function matchBoxes(gtBoxes, preds, threshold = 0.5) {
+  const used = new Set();
+  let tp = 0;
+  for (const gt of gtBoxes) {
+    let bestIdx = -1, bestIou = 0;
+    preds.forEach((p, idx) => {
+      if (used.has(idx) || p.class_id !== gt.class_id) return;
+      const v = iou(gt.bbox, p.bbox);
+      if (v > bestIou) { bestIou = v; bestIdx = idx; }
+    });
+    if (bestIdx >= 0 && bestIou >= threshold) { used.add(bestIdx); tp += 1; }
+  }
+  return { tp, fp: preds.length - used.size, fn: gtBoxes.length - tp };
+}
+
+function renderCompare() {
+  const box = $("#compareBox");
+  const hint = $("#compareHint");
+  if (!state.result) { box.innerHTML = `<span class="muted">—</span>`; hint.textContent = ""; return; }
+  if (!state.gt || !state.gt.boxes || !state.gt.boxes.length) {
+    box.innerHTML = `<span class="muted">${state.sourceKind === "dataset" ? "该图没有 GT 标注（无 txt 或背景图）" : "上传的图片没有 GT，仅显示预测"}</span>`;
+    hint.textContent = "";
+    return;
+  }
+
+  const gts = gtToPixel().filter((g) => !state.hiddenClasses.has(g.class_id));
+  const preds = state.result.detections.filter((p) => !state.hiddenClasses.has(p.class_id));
+  const ids = Array.from(new Set([...gts.map((g) => g.class_id), ...preds.map((p) => p.class_id)])).sort((a, b) => a - b);
+
+  const rows = ids.map((id) => {
+    const g = gts.filter((x) => x.class_id === id);
+    const p = preds.filter((x) => x.class_id === id);
+    const { tp } = matchBoxes(g, p);
+    return { id, gt: g.length, hit: tp, miss: g.length - tp, extra: p.length - tp };
+  });
+  const totals = rows.reduce((acc, r) => ({
+    gt: acc.gt + r.gt, hit: acc.hit + r.hit, miss: acc.miss + r.miss, extra: acc.extra + r.extra,
+  }), { gt: 0, hit: 0, miss: 0, extra: 0 });
+  const precision = totals.hit + totals.extra ? totals.hit / (totals.hit + totals.extra) : 0;
+  const recall = totals.gt ? totals.hit / totals.gt : 0;
+
+  box.innerHTML = `
+    <div class="row spread" style="margin-bottom:6px;font-size:11.5px">
+      <span>IoU≥0.5 匹配，TP <b>${totals.hit}</b> · FP <b>${totals.extra}</b> · FN <b>${totals.miss}</b></span>
+      <span>P <b>${(precision * 100).toFixed(1)}%</b> / R <b>${(recall * 100).toFixed(1)}%</b></span>
+    </div>
+    <div class="table-wrap" style="max-height:200px">
+      <table>
+        <thead><tr><th>类别</th><th class="num">GT</th><th class="num">命中</th><th class="num">漏检</th><th class="num">误检</th></tr></thead>
+        <tbody>${rows.map((r) => {
+          const m = classMeta(r.id);
+          return `<tr>
+            <td><span class="class-chip"><span class="swatch" style="background:${rgb(m.color)}"></span>${escapeHtml(m.name)}</span></td>
+            <td class="num">${r.gt}</td><td class="num pos">${r.hit}</td>
+            <td class="num ${r.miss ? "neg" : ""}">${r.miss}</td>
+            <td class="num ${r.extra ? "neg" : ""}">${r.extra}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table>
+    </div>`;
+  hint.textContent = `GT 共 ${totals.gt} 个`;
+}
+
+function renderDetections() {
+  const tbody = $("#detTable").querySelector("tbody");
+  const dets = (state.result && state.result.detections) || [];
+  const shown = dets.filter((d) => !state.hiddenClasses.has(d.class_id));
+  $("#detCount").textContent = dets.length ? `${shown.length} / ${dets.length} 个` : "";
+  if (!dets.length) {
+    tbody.innerHTML = `<tr><td colspan="4" class="muted">无检测结果（可降低 conf 再试）</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = shown.map((d) => {
+    const m = classMeta(d.class_id);
+    const w = Math.round(d.bbox[2] - d.bbox[0]);
+    const h = Math.round(d.bbox[3] - d.bbox[1]);
+    return `<tr>
+      <td><span class="class-chip"><span class="swatch" style="background:${rgb(m.color)}"></span>${escapeHtml(m.name)}</span></td>
+      <td class="num">${d.confidence.toFixed(3)}</td>
+      <td class="num">${w}×${h}</td>
+      <td class="num">${Math.round(d.bbox[0])}, ${Math.round(d.bbox[1])}</td>
+    </tr>`;
+  }).join("");
+}
+
+/* ------------------------------------------------------------------ *
+ * 数据集
+ * ------------------------------------------------------------------ */
+$("#dsQuery").addEventListener("input", debounce(() => { state.dsOffset = 0; loadDataset(); }, 320));
+$("#dsSplit").addEventListener("change", () => { state.dsOffset = 0; loadDataset(); });
+$("#btnDsReload").addEventListener("click", () => { state.dsOffset = 0; loadDataset(); });
+$("#dsPrev").addEventListener("click", () => {
+  state.dsOffset = Math.max(0, state.dsOffset - state.dsLimit);
+  loadDataset();
+});
+$("#dsNext").addEventListener("click", () => {
+  if (state.dsOffset + state.dsLimit < state.dsTotal) {
+    state.dsOffset += state.dsLimit;
+    loadDataset();
+  }
+});
+
+function debounce(fn, wait) {
+  let timer = null;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), wait); };
+}
+
+async function loadDataset() {
+  const params = new URLSearchParams({
+    limit: String(state.dsLimit),
+    offset: String(state.dsOffset),
+    split: $("#dsSplit").value,
+    q: $("#dsQuery").value.trim(),
+  });
+  try {
+    const data = await api(`/api/v1/debug/dataset/images?${params}`);
+    state.dsTotal = data.total;
+    renderDataset(data);
+  } catch (err) {
+    toast(`读取数据集失败：${err.message}`, true);
+  }
+}
+
+function renderDataset(data) {
+  const grid = $("#datasetGrid");
+  if (!data.items.length) {
+    grid.innerHTML = `<div class="muted" style="padding:20px">没有图片。把图片放进 datasets/images/（标注放 datasets/labels/），或先跑一次训练脚本完成划分。</div>`;
+    $("#dsSummary").textContent = "";
+    $("#dsPage").textContent = "—";
+    return;
+  }
+  grid.innerHTML = data.items.map((item) => `
+    <button class="ds-card" data-path="${escapeHtml(item.path)}" title="${escapeHtml(item.path)}">
+      <img class="ds-thumb" loading="lazy" src="/api/v1/debug/dataset/image?path=${encodeURIComponent(item.path)}" alt="${escapeHtml(item.name)}" />
+      <div class="ds-meta">
+        <div class="ds-name">${escapeHtml(item.name)}</div>
+        <div class="ds-sub"><span>${item.size_kb} KB</span><span>${item.has_label ? `${item.label_lines} 框` : "无标注"}</span></div>
+      </div>
+    </button>`).join("");
+  grid.querySelectorAll(".ds-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchTab("infer");
+      setImageFromDataset(btn.dataset.path);
+    });
+  });
+
+  const from = state.dsOffset + 1;
+  const to = state.dsOffset + data.items.length;
+  $("#dsSummary").textContent = `共 ${data.total} 张 · 当前 ${from}–${to}`;
+  $("#dsPage").textContent = `${Math.floor(state.dsOffset / state.dsLimit) + 1} / ${Math.max(1, Math.ceil(data.total / state.dsLimit))}`;
+  $("#dsPrev").disabled = state.dsOffset === 0;
+  $("#dsNext").disabled = state.dsOffset + state.dsLimit >= data.total;
+}
+
+/* ------------------------------------------------------------------ *
+ * 任务（训练 / 评估 / 导出）
+ * ------------------------------------------------------------------ */
+$("#kindSeg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-kind]");
+  if (!btn) return;
+  state.kind = btn.dataset.kind;
+  $$("#kindSeg button").forEach((b) => b.classList.toggle("active", b === btn));
+  $("#formTrain").hidden = state.kind !== "train";
+  $("#formEvaluate").hidden = state.kind !== "evaluate";
+  $("#formExport").hidden = state.kind !== "export";
+  updateCmdPreview();
+});
+
+["#epochs", "#batch", "#trainImgsz", "#device", "#resume", "#trainRandom",
+ "#evalSplit", "#evalWeights", "#evalRandom", "#exportHead", "#exportImgsz",
+ "#exportWeights", "#noDynamic"].forEach((sel) => {
+  const el = $(sel);
+  el.addEventListener(el.type === "checkbox" || el.tagName === "SELECT" ? "change" : "input", updateCmdPreview);
+});
+
+function collectTaskPayload() {
+  const payload = { kind: state.kind };
+  if (state.kind === "train") {
+    ["epochs", "batch"].forEach((k) => {
+      const v = $(`#${k}`).value.trim();
+      if (v) payload[k] = Number(v);
+    });
+    const imgsz = $("#trainImgsz").value.trim();
+    if (imgsz) payload.imgsz = Number(imgsz);
+    const device = $("#device").value.trim();
+    if (device) payload.device = device;
+    if ($("#resume").checked) payload.resume = true;
+    if ($("#trainRandom").checked) payload.allow_random_split = true;
+  } else if (state.kind === "evaluate") {
+    payload.split = $("#evalSplit").value;
+    const w = $("#evalWeights").value.trim();
+    if (w) payload.weights = w;
+    if ($("#evalRandom").checked) payload.allow_random_split = true;
+  } else {
+    payload.head = $("#exportHead").value;
+    const imgsz = $("#exportImgsz").value.trim();
+    if (imgsz) payload.imgsz = Number(imgsz);
+    const w = $("#exportWeights").value.trim();
+    if (w) payload.weights = w;
+    if ($("#noDynamic").checked) payload.no_dynamic = true;
+  }
+  return payload;
+}
+
+function updateCmdPreview() {
+  const p = collectTaskPayload();
+  let cmd = "python -u ";
+  if (p.kind === "train") {
+    cmd += "scripts/train.py --config configs/train.yaml --classes configs/classes.yaml";
+    if (p.epochs) cmd += ` --epochs ${p.epochs}`;
+    if (p.batch) cmd += ` --batch ${p.batch}`;
+    if (p.imgsz) cmd += ` --imgsz ${p.imgsz}`;
+    if (p.device) cmd += ` --device ${p.device}`;
+    if (p.resume) cmd += " --resume";
+    if (p.allow_random_split) cmd += " --allow-random-split";
+  } else if (p.kind === "evaluate") {
+    cmd += `scripts/evaluate.py --config configs/train.yaml --classes configs/classes.yaml --split ${p.split}`;
+    if (p.weights) cmd += ` --weights ${p.weights}`;
+    if (p.allow_random_split) cmd += " --allow-random-split";
+  } else {
+    cmd += `scripts/export_model.py --config configs/train.yaml --head ${p.head}`;
+    if (p.imgsz) cmd += ` --imgsz ${p.imgsz}`;
+    if (p.weights) cmd += ` --weights ${p.weights}`;
+    if (p.no_dynamic) cmd += " --no-dynamic";
+  }
+  $("#cmdPreview").textContent = cmd;
+}
+
+$("#btnStartTask").addEventListener("click", async () => {
+  const btn = $("#btnStartTask");
+  btn.disabled = true;
+  try {
+    const job = await api("/api/v1/debug/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(collectTaskPayload()),
+    });
+    toast(`任务已启动：${job.job_id}`);
+    await refreshTasks();
+    selectTask(job.job_id);
+  } catch (err) {
+    toast(`启动失败：${err.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#btnRefreshTasks").addEventListener("click", refreshTasks);
+
+async function refreshTasks() {
+  try {
+    const tasks = await api("/api/v1/debug/tasks");
+    renderTaskList(tasks);
+    const active = tasks.some((t) => t.status === "RUNNING" || t.status === "PENDING");
+    $("#taskDot").hidden = !active;
+    $("#taskDot").classList.toggle("pulse", active);
+    return tasks;
+  } catch (err) {
+    toast(`读取任务列表失败：${err.message}`, true);
+    return [];
+  }
+}
+
+function renderTaskList(tasks) {
+  const list = $("#taskList");
+  if (!tasks.length) {
+    list.innerHTML = `<div class="muted">暂无任务</div>`;
+    return;
+  }
+  const kindText = { train: "训练", evaluate: "评估", export: "导出" };
+  list.innerHTML = tasks.map((t) => {
+    const active = t.job_id === state.taskId ? " active" : "";
+    return `<button class="task-item${active}" data-job="${t.job_id}">
+      <span class="k">${kindText[t.kind] || t.kind} <span class="mono muted" style="font-weight:400">${t.job_id}</span></span>
+      <span class="badge ${t.status}">${t.status}</span>
+      <span class="m">${durationText(t.duration_seconds)} · ${t.total_lines} 行</span>
+      <span class="m">${t.error ? escapeHtml(t.error.slice(0, 22)) : ""}</span>
+    </button>`;
+  }).join("");
+  list.querySelectorAll(".task-item").forEach((btn) => {
+    btn.addEventListener("click", () => selectTask(btn.dataset.job));
+  });
+}
+
+function selectTask(jobId) {
+  state.taskId = jobId;
+  state.taskCursor = 0;
+  state.taskInfo = null;
+  logView.innerHTML = "";
+  $("#logTitle").textContent = jobId;
+  $("#btnDownloadLog").hidden = false;
+  $("#btnDownloadLog").href = `/api/v1/debug/tasks/${jobId}/log`;
+  $("#logStatus").hidden = true;
+  clearTimeout(state.pollTimer);
+  pollTask();
+}
+
+async function pollTask() {
+  const jobId = state.taskId;
+  if (!jobId) return;
+  try {
+    const data = await api(`/api/v1/debug/tasks/${jobId}?cursor=${state.taskCursor}`);
+    if (state.taskId !== jobId) return;
+    appendLog(data.lines || []);
+    state.taskCursor = data.next_cursor ?? state.taskCursor;
+    state.taskInfo = data;
+    updateTaskHeader(data);
+    renderTaskList(await refreshTasksSilent());
+    if (data.status === "RUNNING" || data.status === "PENDING") {
+      state.pollTimer = setTimeout(pollTask, 700);
+    } else {
+      $("#taskDot").hidden = true;
+    }
+  } catch (err) {
+    $("#taskDot").hidden = true;
+    appendLog([`[调试台] 读取任务失败：${err.message}`]);
+  }
+}
+
+async function refreshTasksSilent() {
+  try { return await api("/api/v1/debug/tasks"); } catch (_) { return []; }
+}
+
+function updateTaskHeader(data) {
+  const badge = $("#logStatus");
+  badge.hidden = false;
+  badge.textContent = data.status;
+  badge.className = `badge ${data.status}`;
+  const kindText = { train: "训练", evaluate: "评估", export: "导出" }[data.kind] || data.kind;
+  $("#logTitle").textContent = `${kindText} · ${data.job_id}`;
+  $("#logMeta").textContent = `${
+    data.status === "RUNNING" || data.status === "PENDING" ? "已运行" : "耗时"
+  } ${durationText(data.duration_seconds)}${data.exit_code !== null && data.exit_code !== undefined ? ` · exit ${data.exit_code}` : ""}`;
+  $("#btnStopTask").hidden = !(data.status === "RUNNING" || data.status === "PENDING");
+  $("#btnStopTask").onclick = () => stopTask(data.job_id);
+}
+
+function appendLog(lines) {
+  if (!lines.length) return;
+  if (logView.querySelector(".empty")) logView.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const line of lines) {
+    const div = document.createElement("div");
+    const cls = /\[调试台\]/.test(line) ? " sys"
+      : /\b(traceback|error|exception|failed|❌)\b/i.test(line) ? " err"
+      : /\b(warning|warn|⚠)\b/i.test(line) || /警告/.test(line) ? " warn" : "";
+    div.className = `ln${cls}`;
+    div.textContent = line === "" ? " " : line;
+    frag.appendChild(div);
+  }
+  logView.appendChild(frag);
+
+  // DOM 太多行会拖慢滚动：只保留最后 4000 行，服务端日志仍完整
+  while (logView.childElementCount > 4000) logView.removeChild(logView.firstChild);
+  if ($("#autoScroll").checked) logView.scrollTop = logView.scrollHeight;
+}
+
+async function stopTask(jobId) {
+  try {
+    await api(`/api/v1/debug/tasks/${jobId}/stop`, { method: "POST" });
+    toast("已请求停止任务");
+    clearTimeout(state.pollTimer);
+    setTimeout(pollTask, 300);
+  } catch (err) {
+    toast(`停止失败：${err.message}`, true);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 初始化
+ * ------------------------------------------------------------------ */
+$("#btnRefreshEnv").addEventListener("click", loadEnv);
+window.addEventListener("resize", debounce(renderCanvas, 150));
+
+(async function init() {
+  syncOutputs();
+  updateCmdPreview();
+  await loadEnv();
+  const tasks = await refreshTasks();
+  if (state.env && state.env.dataset && state.env.dataset.flat_images) loadDataset();
+  // 有正在跑的任务就顺手盯上，方便刷新页面后继续看日志
+  const running = (tasks || []).find((t) => t.status === "RUNNING" || t.status === "PENDING");
+  if (running) {
+    switchTab("tasks");
+    selectTask(running.job_id);
+  }
+})();
+</script>
+</body>
+</html>
