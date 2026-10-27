@@ -114,8 +114,8 @@ class ModelInfoClass(BaseModel):
     id: int
     name: str
     cn_name: str
-    # V1.5 起类别集合即一期考核口径，该字段恒为 true，保留以兼容既有调用方
-    first_batch: bool = Field(description="是否属一期上线考核类别；V1.5 起恒为 true")
+    # V1.6 起类别集合即标注与训练范围，该字段恒为 true，保留以兼容既有调用方
+    first_batch: bool = Field(description="是否属标注/训练范围；V1.6 起恒为 true")
     stage: int = Field(
         description="两阶段职责分层（V1.3 4.4）：1 = 大目标（一阶段全图），2 = 小目标（二阶段裁剪放大）"
     )

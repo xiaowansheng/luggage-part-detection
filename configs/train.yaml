@@ -74,9 +74,10 @@ eval:
   conf: 0.001
   iou: 0.7
   split: test
-  # 分类别指标目标（V1.5：5 类类别集合 = 一期考核口径，试验目标非验收承诺）
+  # 分类别指标目标（V1.6：7 类类别集合；试验目标非验收承诺）
   # 阈值口径沿用 V1.4 不擅自变动：重点类 0.85、小目标 0.75；
-  # fixed_handle 仍为观测项（纳入考核但不单独设线），4 类设硬线
+  # 未列入 key_classes / small_classes 的类别不设硬线、作为观测项：
+  #   fixed_handle（V1.5 起）、luggage_frame 与 backpack（V1.6 新增）
   targets:
     map50: 0.85
     key_classes: [suitcase_body, telescopic_handle, wheel]

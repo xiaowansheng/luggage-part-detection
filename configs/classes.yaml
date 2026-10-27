@@ -1,4 +1,4 @@
-# 行李箱部件类别体系（对应设计文档 V1.5 第 2 节）
+# 行李箱部件类别体系（对应设计文档 V1.6 第 2 节）
 # 约定：
 #   - id 必须从 0 开始连续编号，与模型输出、接口 class_id 一一对应；
 #   - name 同时是 YOLO TXT 标签与 COCO JSON category 的权威名称；
@@ -17,11 +17,21 @@
 #
 # 重要：id 语义随本表变化，按旧表训练的权重不得与新表混用（类别通道会静默错位），
 # 类别体系任何增删改都必须重训；存量 YOLO TXT 标注需先按旧→新 id 映射。
+#
+# V1.6 类别体系变更（相对 classes-v3，2026-10-27）：
+#   - 追加 2 类非箱体部件目标：luggage_frame（行李框，放置行李的框/筐）、
+#     backpack（背包/软包），均为一阶段大目标（stage 1）；
+#   - 追加方式为表尾顺序增补（id 5、6），既有 0~4 的 id 与语义不变，
+#     按 V1.5 标注的存量数据可直接使用，无需重映射；但 nc 由 5 变 7，
+#     按 5 类训练的权重不可继续服务，必须重训；
+#   - 这两类与 suitcase_body 是"载体/包体 vs 硬壳箱体"的互补关系，
+#     判定边界见各自 note 与设计文档 5.3。
 
-version: suitcase-parts-classes-v3
+version: suitcase-parts-classes-v4
 
-# 一期上线考核类别：V1.5 起标注范围、训练参与与考核范围均为这 5 类
-# （fixed_handle 纳入考核但不单独设指标线，见 configs/train.yaml 的 eval.targets）；
+# 标注范围、训练参与与考核范围同为下表 7 类（V1.6 起）；
+# fixed_handle 与 V1.6 新增的 luggage_frame / backpack 纳入考核但不单独设指标线，
+# 作为观测项，见 configs/train.yaml 的 eval.targets；
 # first_batch 字段保留以兼容既有接口（/model/info）与评估配置，恒为 true。
 
 classes:
@@ -32,7 +42,7 @@ classes:
     color: [220, 53, 69]
     stage: 1
     first_batch: true
-    note: 行李箱整体外轮廓，允许框内包含被检测的其他部件。
+    note: 行李箱整体外轮廓，允许框内包含被检测的其他部件。仅指有硬壳箱体（含拉杆/轮子的硬箱、布面但有硬质骨架与拉杆轮的拉杆箱）；双肩包、手提软包、旅行袋等无硬壳无拉杆轮的软质包体标 backpack。
   - id: 1
     name: telescopic_handle
     cn_name: 伸缩拉杆
@@ -51,12 +61,12 @@ classes:
     note: 固定在箱体上、不随拉杆移动的提手（V1.3 合并原 top_handle/side_handle，不按画面方位区分，规避箱体平放/侧翻/倒置时的姿态歧义）；与 telescopic_handle 同框时分别标注。
   - id: 3
     name: wheel
-    cn_name: 轮子
+    cn_name: 行李箱轮子
     group: 箱体结构
     color: [255, 193, 7]
     stage: 2
     first_batch: true
-    note: 默认一个可见轮子一个框；因距离、遮挡无法区分个体时对可见轮组整体标一个框；不把不同行李箱的轮子合并到一个框。
+    note: 仅指行李箱（suitcase_body）上的轮子，行李框、周转筐等载体自带的脚轮/滚轮不标本类。默认一个可见轮子一个框；因距离、遮挡无法区分个体时对可见轮组整体标一个框；不把不同行李箱的轮子合并到一个框。
   - id: 4
     name: luggage_tag
     cn_name: 行李标签
@@ -65,3 +75,19 @@ classes:
     stage: 2
     first_batch: true
     note: 行李标签、行李牌；即使遮挡箱体也作为独立目标标注，与其他部件交叠时分别标注、允许框重叠。
+  - id: 5
+    name: luggage_frame
+    cn_name: 行李框
+    group: 场景载体
+    color: [108, 117, 125]
+    stage: 1
+    first_batch: true
+    note: 用于放置行李的框/筐（周转框、安检框、分拣筐等）的整体外轮廓，一个可见框标一个实例；框体边界按框自身轮廓标，不扩散到框内行李。框内的 suitcase_body / backpack 按各自轮廓单独标注，允许行李框完全包含它们、允许大面积重叠；框内无行李的空框同样标注（用于区分空框与占用）；多个框并排或叠放时各自成框，不合并成一个框。
+  - id: 6
+    name: backpack
+    cn_name: 背包（软包）
+    group: 其他行李
+    color: [111, 66, 193]
+    stage: 1
+    first_batch: true
+    note: 软质包体整体外轮廓；双肩包、旅行背包、手提软包、旅行袋统一标本类，不按款式细分。判定看有无硬壳与拉杆轮：带硬壳箱体或拉杆/轮子的拉杆箱标 suitcase_body，其余软包标本类。软包上的提手、肩带、织带作为包体一部分不单独标注（不标 fixed_handle）；软包通常不带箱体部件，不为其推断 telescopic_handle、wheel、fixed_handle。软包可单独出现在行李框内，也可与箱体同框。

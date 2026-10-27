@@ -438,6 +438,7 @@ class MockDetector(BaseDetector):
                 ),
             )
 
+        # V1.6 类别体系 7 类，mock 输出与该表一致（不含历史储备类别）
         body_x1, body_y1 = jitter(0.25, 0.03), jitter(0.16, 0.03)
         body_x2, body_y2 = jitter(0.75, 0.03), jitter(0.84, 0.04)
         detections = [box(body_x1, body_y1, body_x2, body_y2, "suitcase_body")]
@@ -457,7 +458,16 @@ class MockDetector(BaseDetector):
             tx = jitter(0.66, 0.04)
             ty = jitter(0.42, 0.05)
             detections.append(box(tx, ty, tx + 0.06, ty + 0.09, "luggage_tag"))
-        # V1.5 类别体系收窄为核心 5 类，mock 输出与该表一致（不带其他储备类别）
+
+        # 行李框（V1.6）：插在数组首部，绘制时垫在最底层；坐标生成放在既有框之后，
+        # 避免改动原有随机序列（既有关联类测试依赖 mock 的固定几何布局）
+        frame_x1, frame_y1 = jitter(0.13, 0.02), jitter(0.06, 0.02)
+        frame_x2, frame_y2 = jitter(0.87, 0.02), jitter(0.94, 0.03)
+        detections.insert(0, box(frame_x1, frame_y1, frame_x2, frame_y2, "luggage_frame"))
+
+        # 背包（软包，V1.6）：落在行李框内右下角，与箱体并排
+        bx1, by1 = jitter(0.72, 0.02), jitter(0.58, 0.03)
+        detections.append(box(bx1, by1, bx1 + 0.13, by1 + 0.27, "backpack"))
 
         elapsed = (time.perf_counter() - t0) * 1000.0
         return detections, round(max(elapsed, 0.05) + rng.random() * 1.5, 2)
@@ -490,10 +500,11 @@ def same_class_nms(
 class TwoStageDetector(BaseDetector):
     """两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦，推荐方案）。
 
-    - 一阶段全图推理，仅保留大目标（stage 1：箱体、拉杆、固定提手）；
+    - 一阶段全图推理，仅保留大目标（stage 1：箱体、拉杆、固定提手、行李框、背包）；
       小目标类别从一阶段输出中过滤。
     - 按 suitcase_body 框外扩 crop_pad_ratio（10%~20%）裁剪后二阶段推理，
-      仅保留小目标（stage 2：轮子、行李标签），坐标按裁剪偏移逆映射回原图。
+      仅保留小目标（stage 2：行李箱轮子、行李标签），坐标按裁剪偏移逆映射回原图。
+      裁剪源只有 suitcase_body——行李框与背包不带小目标部件，不作为裁剪源。
     - 二阶段合并结果做同类 NMS 去重（跨裁剪重叠区域的重复检出）。
 
     两阶段类别集合不相交（职责解耦），因此不需要跨阶段全局 NMS 兜底。
@@ -664,7 +675,10 @@ def run_inference(
         "warnings": loaded.warnings,
         "visualization_base64": visualization_base64,
     }
-    result["total_time_ms"] = round((time.perf_counter() - t_total) * 1000.0, 2)
+    # total 口径包含推理，必须 >= 推理耗时：后端自报耗时可能大于实测（mock 的假耗时、
+    # GPU 异步计时偏差），直接相加会出现 total < inference 的自相矛盾指标
+    total_ms = round((time.perf_counter() - t_total) * 1000.0, 2)
+    result["total_time_ms"] = max(total_ms, result["inference_time_ms"])
 
     # 难例触发捕获与落盘（设计文档 V1.2 5.5，一期）；失败不影响接口响应
     if settings.hard_example_capture:

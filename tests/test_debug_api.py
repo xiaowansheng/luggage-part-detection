@@ -77,7 +77,7 @@ class TestEnvAndDataset:
         client, _, _ = debug_client
         data = client.get("/api/v1/debug/env").json()["data"]
         assert data["server"]["backend"] == "mock"
-        assert len(data["classes"]) == 5
+        assert len(data["classes"]) == 7
         assert data["classes"][0]["name"] == "suitcase_body"
         assert data["dataset"]["flat_images"] == 1
         assert data["dataset"]["labeled"] == 1

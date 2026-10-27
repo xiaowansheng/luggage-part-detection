@@ -4,7 +4,7 @@
 - low_confidence：存在置信度落在 [0.30, 0.50) 的检测（误检/漏检高发区）。
 - structural_conflict:handle_overlap：fixed_handle 与 telescopic_handle 框 IoU > 0.8
   （V1.3 起 top/side_handle 合并为 fixed_handle）。
-- structural_conflict:wheel_count：单个 suitcase_body 范围内检出超过 8 个轮子。
+- structural_conflict:wheel_count：单个 suitcase_body 范围内检出超过 8 个行李箱轮子。
 
 落盘内容：原图 + JSON 元数据（触发原因、涉及类别、检测结果、request_id），
 按「触发原因 + 涉及类别」两级分桶存放（设计文档 5.5：按触发原因与类别分桶）；
