@@ -452,7 +452,9 @@ class MockDetector(BaseDetector):
             fx = 0.25 + (0.5 / max(n_wheels - 1, 1)) * i if n_wheels > 1 else 0.5
             fx = jitter(fx, 0.02)
             r = rng.uniform(0.028, 0.042)
-            detections.append(box(fx - r, body_y2 - r * 0.4, fx + r, body_y2 + r * 1.6, "wheel"))
+            detections.append(
+                box(fx - r, body_y2 - r * 0.4, fx + r, body_y2 + r * 1.6, "suitcase_wheel")
+            )
 
         if rng.random() < 0.6:
             tx = jitter(0.66, 0.04)

@@ -38,14 +38,14 @@ class TestGeometryHelpers:
 class TestAssociationRules:
     def test_rule1_no_qualified_body(self, catalog):
         body = _det(catalog.by_name("suitcase_body").id, 0.3, (0, 0, 100, 100))
-        wheel = _det(catalog.by_name("wheel").id, 0.9, (10, 10, 20, 20))
+        wheel = _det(catalog.by_name("suitcase_wheel").id, 0.9, (10, 10, 20, 20))
         assign_suitcase_ids([body, wheel], catalog.by_name("suitcase_body").id)
         assert wheel.suitcase_id == -1
         assert body.suitcase_id == -1  # 未达标主体归属未知
 
     def test_rule2_unique_containment_and_numbering(self, catalog):
         body_id = catalog.by_name("suitcase_body").id
-        wheel_id = catalog.by_name("wheel").id
+        wheel_id = catalog.by_name("suitcase_wheel").id
         # 两个箱体，右边的 x 更大但先出现：编号必须按 x 排序（规则 5）
         body_r = _det(body_id, 0.9, (500, 0, 600, 100))
         body_l = _det(body_id, 0.9, (0, 0, 100, 100))
@@ -57,7 +57,7 @@ class TestAssociationRules:
 
     def test_rule3_intersection_iou_then_tie(self, catalog):
         body_id = catalog.by_name("suitcase_body").id
-        wheel_id = catalog.by_name("wheel").id
+        wheel_id = catalog.by_name("suitcase_wheel").id
         # 两个重叠箱体，部件中心落在交集内，与左侧箱体重叠更大
         body_a = _det(body_id, 0.9, (0, 0, 100, 100))
         body_b = _det(body_id, 0.9, (60, 0, 160, 100))

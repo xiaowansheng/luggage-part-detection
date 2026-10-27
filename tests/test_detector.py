@@ -67,7 +67,7 @@ class TestMockDetector:
         detections, _ = mock_detector.detect(img)
         names = {mock_detector.catalog.names[d.class_id] for d in detections}
         assert "suitcase_body" in names
-        assert "wheel" in names
+        assert "suitcase_wheel" in names
         assert "telescopic_handle" in names
 
 
@@ -335,7 +335,7 @@ class TestTwoStageDetector:
                 return [
                     ("suitcase_body", 0.95, (100, 100, 500, 400)),
                     ("fixed_handle", 0.9, (280, 80, 360, 110)),
-                    ("wheel", 0.9, (120, 380, 160, 420)),      # stage 2：一阶段应过滤
+                    ("suitcase_wheel", 0.9, (120, 380, 160, 420)),      # stage 2：一阶段应过滤
                     ("luggage_tag", 0.85, (450, 150, 480, 190)),  # stage 2：一阶段应过滤
                 ]
             return []  # 二阶段裁剪图上无检出
@@ -357,12 +357,12 @@ class TestTwoStageDetector:
             if image.size == (640, 480):
                 return [("suitcase_body", 0.95, (100, 100, 500, 400))]
             # 裁剪图上的小目标（相对坐标），逆映射后应回到 wheel_orig
-            return [("wheel", 0.9, (120 - 40, 380 - 55, 160 - 40, 420 - 55))]
+            return [("suitcase_wheel", 0.9, (120 - 40, 380 - 55, 160 - 40, 420 - 55))]
 
         detector, _ = self._two_stage(catalog_cls, func)
         dets, _ = detector.detect(Image.new("RGB", (640, 480)))
         by_name = {catalog_cls.names[d.class_id]: d for d in dets}
-        assert by_name["wheel"].bbox == pytest.approx(wheel_orig)
+        assert by_name["suitcase_wheel"].bbox == pytest.approx(wheel_orig)
 
     def test_cross_crop_dedup(self, catalog_cls):
         """重叠裁剪区域重复检出同一小目标 -> 同类 NMS 去重后仅保留一个。"""
@@ -378,22 +378,22 @@ class TestTwoStageDetector:
                     ("suitcase_body", 0.9, (300, 100, 600, 400)),
                 ]
             if image.size == (390, 390):  # crop1，偏移 (55,55)
-                return [("wheel", 0.9, (target[0] - 55, target[1] - 55,
+                return [("suitcase_wheel", 0.9, (target[0] - 55, target[1] - 55,
                                         target[2] - 55, target[3] - 55))]
             if image.size == (385, 390):  # crop2，偏移 (255,55)
-                return [("wheel", 0.9, (target[0] - 255, target[1] - 55,
+                return [("suitcase_wheel", 0.9, (target[0] - 255, target[1] - 55,
                                         target[2] - 255, target[3] - 55))]
             return []
 
         detector, _ = self._two_stage(catalog_cls, func)
         dets, _ = detector.detect(Image.new("RGB", (640, 480)))
-        wheels = [d for d in dets if catalog_cls.names[d.class_id] == "wheel"]
+        wheels = [d for d in dets if catalog_cls.names[d.class_id] == "suitcase_wheel"]
         assert len(wheels) == 1  # 两个裁剪图各自检出后，逆映射为同一原图位置，同类 NMS 去重
         assert wheels[0].bbox == pytest.approx(target)
 
     def test_no_body_no_stage2(self, catalog_cls):
         def func(image):
-            return [("wheel", 0.9, (10, 10, 30, 30))] if image.size == (640, 480) else []
+            return [("suitcase_wheel", 0.9, (10, 10, 30, 30))] if image.size == (640, 480) else []
 
         detector, _ = self._two_stage(catalog_cls, func)
         dets, _ = detector.detect(Image.new("RGB", (640, 480)))

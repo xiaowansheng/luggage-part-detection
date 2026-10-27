@@ -80,7 +80,7 @@ eval:
   #   fixed_handle（V1.5 起）、luggage_frame 与 backpack（V1.6 新增）
   targets:
     map50: 0.85
-    key_classes: [suitcase_body, telescopic_handle, wheel]
+    key_classes: [suitcase_body, telescopic_handle, suitcase_wheel]
     key_classes_min_ap50: 0.85
     small_classes: [luggage_tag]
     small_classes_min_ap50: 0.75

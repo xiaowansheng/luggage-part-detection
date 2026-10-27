@@ -24,26 +24,26 @@ def ids(catalog):
 
 class TestDetectReasons:
     def test_low_confidence(self, catalog):
-        dets = [RawDetection(ids(catalog)["wheel"], 0.35, (0, 0, 10, 10))]
+        dets = [RawDetection(ids(catalog)["suitcase_wheel"], 0.35, (0, 0, 10, 10))]
         reasons = detect_reasons(dets, catalog)
         assert len(reasons) == 1
         assert reasons[0].label == "low_confidence"
-        assert reasons[0].classes == ("wheel",)
+        assert reasons[0].classes == ("suitcase_wheel",)
 
     def test_low_confidence_collects_classes(self, catalog):
         m = ids(catalog)
         dets = [
-            RawDetection(m["wheel"], 0.35, (0, 0, 10, 10)),
+            RawDetection(m["suitcase_wheel"], 0.35, (0, 0, 10, 10)),
             RawDetection(m["luggage_tag"], 0.45, (20, 20, 30, 30)),
         ]
         reasons = detect_reasons(dets, catalog)
-        assert reasons[0].classes == ("luggage_tag", "wheel")  # 按字母序
+        assert reasons[0].classes == ("luggage_tag", "suitcase_wheel")  # 按字母序
 
     def test_boundary_excluded(self, catalog):
         m = ids(catalog)
         dets = [
-            RawDetection(m["wheel"], 0.2999, (0, 0, 10, 10)),
-            RawDetection(m["wheel"], 0.50, (20, 20, 30, 30)),
+            RawDetection(m["suitcase_wheel"], 0.2999, (0, 0, 10, 10)),
+            RawDetection(m["suitcase_wheel"], 0.50, (20, 20, 30, 30)),
         ]
         assert detect_reasons(dets, catalog) == []
 
@@ -61,23 +61,23 @@ class TestDetectReasons:
         m = ids(catalog)
         dets = [RawDetection(m["suitcase_body"], 0.9, (0, 0, 1000, 1000))]
         for i in range(9):  # 9 > 8
-            dets.append(RawDetection(m["wheel"], 0.9, (50 + i * 100, 500, 90 + i * 100, 540)))
+            dets.append(RawDetection(m["suitcase_wheel"], 0.9, (50 + i * 100, 500, 90 + i * 100, 540)))
         reasons = detect_reasons(dets, catalog)
         assert reasons[0].label == "structural_conflict:wheel_count"
-        assert reasons[0].classes == ("wheel",)
+        assert reasons[0].classes == ("suitcase_wheel",)
 
     def test_eight_wheels_ok(self, catalog):
         m = ids(catalog)
         dets = [RawDetection(m["suitcase_body"], 0.9, (0, 0, 1000, 1000))]
         for i in range(8):
-            dets.append(RawDetection(m["wheel"], 0.9, (50 + i * 100, 500, 90 + i * 100, 540)))
+            dets.append(RawDetection(m["suitcase_wheel"], 0.9, (50 + i * 100, 500, 90 + i * 100, 540)))
         assert detect_reasons(dets, catalog) == []
 
     def test_normal_detections_no_reason(self, catalog):
         m = ids(catalog)
         dets = [
             RawDetection(m["suitcase_body"], 0.95, (0, 0, 500, 500)),
-            RawDetection(m["wheel"], 0.9, (50, 450, 90, 490)),
+            RawDetection(m["suitcase_wheel"], 0.9, (50, 450, 90, 490)),
             RawDetection(m["fixed_handle"], 0.88, (200, 0, 300, 30)),
             RawDetection(m["telescopic_handle"], 0.85, (230, 30, 270, 200)),  # 与提手 IoU 低
         ]
@@ -100,15 +100,15 @@ class TestSaveHardExample:
             settings,
             Image.new("RGB", (32, 32)),
             result,
-            [HardExampleReason("low_confidence", "low_confidence", ("wheel",))],
+            [HardExampleReason("low_confidence", "low_confidence", ("suitcase_wheel",))],
         )
         assert out is not None and out.exists()
         # 两级分桶：原因 / 类别（设计文档 5.5：按触发原因与类别分桶）
-        assert out.parent.name == "wheel"
+        assert out.parent.name == "suitcase_wheel"
         assert out.parent.parent.name == "low_confidence"
         meta = json.loads(out.read_text(encoding="utf-8"))
         assert meta["request_id"] == "req-t1"
-        assert meta["reasons"] == [{"label": "low_confidence", "classes": ["wheel"]}]
+        assert meta["reasons"] == [{"label": "low_confidence", "classes": ["suitcase_wheel"]}]
         assert out.with_suffix(".jpg").exists()
 
     def test_no_reason_no_save(self, tmp_path):
@@ -131,7 +131,7 @@ class TestPipelineIntegration:
 
         def detect_with_low_conf(image):
             dets, ms = orig(image)
-            dets.append(RawDetection(catalog.by_name("wheel").id, 0.42, (10, 10, 40, 40)))
+            dets.append(RawDetection(catalog.by_name("suitcase_wheel").id, 0.42, (10, 10, 40, 40)))
             return dets, ms
 
         detector.detect = detect_with_low_conf
@@ -143,7 +143,7 @@ class TestPipelineIntegration:
             assert r.status_code == 200
         files = list((tmp_path / "hard").rglob("*.json"))
         assert len(files) == 1
-        assert files[0].parent.name == "wheel"  # 二级桶为触发类别
+        assert files[0].parent.name == "suitcase_wheel"  # 二级桶为触发类别
         assert files[0].parent.parent.name == "low_confidence"
         meta = json.loads(files[0].read_text(encoding="utf-8"))
         assert "low_confidence" in meta["reasons"][0]["label"]

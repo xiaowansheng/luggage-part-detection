@@ -41,10 +41,10 @@ class TestBasicEndpoints:
         info = r.json()["data"]
         assert info["class_count"] == 7
         names = [c["name"] for c in info["classes"]]
-        assert names[0] == "suitcase_body" and "wheel" in names
+        assert names[0] == "suitcase_body" and "suitcase_wheel" in names
         # V1.6 类别体系：V1.5 的 5 类 + 表尾追加的行李框、背包（软包）
         assert names == [
-            "suitcase_body", "telescopic_handle", "fixed_handle", "wheel", "luggage_tag",
+            "suitcase_body", "telescopic_handle", "fixed_handle", "suitcase_wheel", "luggage_tag",
             "luggage_frame", "backpack",
         ]
         assert "zipper_pull" not in names and "strap" not in names
@@ -55,7 +55,7 @@ class TestBasicEndpoints:
         stages = {c["name"]: c["stage"] for c in info["classes"]}
         assert stages["suitcase_body"] == 1 and stages["fixed_handle"] == 1
         assert stages["luggage_frame"] == 1 and stages["backpack"] == 1
-        assert stages["wheel"] == 2 and stages["luggage_tag"] == 2
+        assert stages["suitcase_wheel"] == 2 and stages["luggage_tag"] == 2
 
     def test_openapi_docs_available(self, client):
         assert client.get("/docs").status_code == 200
@@ -152,7 +152,7 @@ class TestDetectSingle:
             dets = r.json()["data"]["detections"]
             by_name = {d["class_name"]: d for d in dets}
             assert by_name["suitcase_body"]["suitcase_id"] == 1
-            assert by_name["wheel"]["suitcase_id"] == 1
+            assert by_name["suitcase_wheel"]["suitcase_id"] == 1
             assert by_name["telescopic_handle"]["suitcase_id"] == 1
 
 

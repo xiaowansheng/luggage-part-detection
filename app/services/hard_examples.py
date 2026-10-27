@@ -60,7 +60,7 @@ def detect_reasons(detections: Sequence[_DetectionLike], catalog: ClassCatalog) 
     id_fixed = catalog.by_name("fixed_handle")
     id_tele = catalog.by_name("telescopic_handle")
     id_body = catalog.by_name("suitcase_body")
-    id_wheel = catalog.by_name("wheel")
+    id_wheel = catalog.by_name("suitcase_wheel")
 
     if id_fixed and id_tele:
         tops = [d for d in detections if d.class_id == id_fixed.id]

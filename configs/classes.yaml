@@ -25,7 +25,10 @@
 #     按 V1.5 标注的存量数据可直接使用，无需重映射；但 nc 由 5 变 7，
 #     按 5 类训练的权重不可继续服务，必须重训；
 #   - 这两类与 suitcase_body 是"载体/包体 vs 硬壳箱体"的互补关系，
-#     判定边界见各自 note 与设计文档 5.3。
+#     判定边界见各自 note 与设计文档 5.3；
+#   - id 3 的 name 由 wheel 更名为 suitcase_wheel（中文名同步改为"行李箱轮子"）：
+#     行李框、周转筐、推车都有轮子，裸名 wheel 无法消歧；telescopic_handle /
+#     fixed_handle / luggage_tag 本身唯一，不加前缀。id 与标注文件不受影响。
 
 version: suitcase-parts-classes-v4
 
@@ -60,7 +63,7 @@ classes:
     first_batch: true
     note: 固定在箱体上、不随拉杆移动的提手（V1.3 合并原 top_handle/side_handle，不按画面方位区分，规避箱体平放/侧翻/倒置时的姿态歧义）；与 telescopic_handle 同框时分别标注。
   - id: 3
-    name: wheel
+    name: suitcase_wheel
     cn_name: 行李箱轮子
     group: 箱体结构
     color: [255, 193, 7]
@@ -90,4 +93,4 @@ classes:
     color: [111, 66, 193]
     stage: 1
     first_batch: true
-    note: 软质包体整体外轮廓；双肩包、旅行背包、手提软包、旅行袋统一标本类，不按款式细分。判定看有无硬壳与拉杆轮：带硬壳箱体或拉杆/轮子的拉杆箱标 suitcase_body，其余软包标本类。软包上的提手、肩带、织带作为包体一部分不单独标注（不标 fixed_handle）；软包通常不带箱体部件，不为其推断 telescopic_handle、wheel、fixed_handle。软包可单独出现在行李框内，也可与箱体同框。
+    note: 软质包体整体外轮廓；双肩包、旅行背包、手提软包、旅行袋统一标本类，不按款式细分。判定看有无硬壳与拉杆轮：带硬壳箱体或拉杆/轮子的拉杆箱标 suitcase_body，其余软包标本类。软包上的提手、肩带、织带作为包体一部分不单独标注（不标 fixed_handle）；软包通常不带箱体部件，不为其推断 telescopic_handle、suitcase_wheel、fixed_handle。软包可单独出现在行李框内，也可与箱体同框。
