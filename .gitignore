@@ -11,12 +11,60 @@ venv/
 .env
 *.log
 
-# 数据集（图片与标注不入库）
-datasets/images/*
-datasets/labels/*
+# ---------------------------------------------------------------
+# 数据与媒体：一律不入库（样本数据走本地目录 / 对象存储 / DVC）
+# ---------------------------------------------------------------
+# 图片（样本图、可视化渲染图、调试截图）
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.webp
+*.gif
+*.tif
+*.tiff
+# 大写扩展名：Linux 下 glob 区分大小写，需单独列出
+*.JPG
+*.JPEG
+*.PNG
+*.BMP
+*.TIF
+*.TIFF
+
+# 视频
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.MP4
+
+# 点云 / 张量 / 结构化数据
+*.pcd
+*.ply
+*.las
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.parquet
+*.csv
+*.tsv
+*.jsonl
+
+# 压缩包（数据集分发包）
+*.zip
+*.tar
+*.tgz
+*.gz
+*.7z
+*.rar
+
+# 数据集目录：只留占位文件，子目录同样全部忽略
+datasets/images/**
+datasets/labels/**
+datasets/**/*.yaml
 !datasets/images/.gitkeep
 !datasets/labels/.gitkeep
-datasets/*.yaml
 
 # 难例库（含原图，不入库）
 data/
@@ -24,10 +72,14 @@ data/
 # 模型产物（权重、导出模型不入库，meta 与评估报告入库）
 models/*/weights/
 models/*/dataset.yaml
-# 权重直接放在 models/ 根下时上面两条都不匹配，会漏网
+# 权重直接放在 models/ 根下时上面几条都不匹配，会漏网
 models/*.pt
-# 根目录权重默认不入库
+models/*.onnx
+models/*.engine
+# 根目录权重与导出模型默认不入库
 /*.pt
+/*.onnx
+/*.engine
 # 例外：COCO 预训练权重随仓库分发，clone 后无需重新下载
 !/yolo26n.pt
 /runs/
