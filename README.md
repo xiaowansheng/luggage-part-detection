@@ -149,7 +149,7 @@ Swagger 文档：http://127.0.0.1:8000/docs
 # 2. 训练（COCO 预训练权重 yolo26n.pt 已随仓库内置在根目录，无需下载；
 #    换规模或权重损坏时的下载地址、镜像与校验见 docs/训练指南.md 1.3）
 python scripts/train.py
-#    换大规模做对比：下载 yolo26m.pt 到根目录后走 m 的独立配置
+#    换大规模做对比：m 权重（44 MB）同样随仓库内置，走 m 的独立配置
 #    （除规模外与基线逐项一致，产物落 models/suitcase-parts-v1-yolo26m/）
 python scripts/train.py --config configs/train-yolo26m.yaml
 #    只想先跑通链路（1~2 个 epoch 验证环境与数据）：--epochs/--batch/--imgsz/--device
@@ -267,7 +267,8 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 ## 模型与导出头（YOLO26 双头）
 
 训练与部署使用 **YOLO26**（ultralytics >= 8.4，v8.4.0 起提供），预训练权重
-`yolo26n.pt` 已随仓库内置在根目录（其他规模的下载地址、国内镜像与校验方式见
+`yolo26n.pt`（基线）与 `yolo26m.pt`（规模对照）已随仓库内置在根目录
+（其他规模的下载地址、国内镜像与校验方式见
 [docs/训练指南.md 1.3](docs/训练指南.md)）。相对上一代，它移除了 DFL、内置 ProgLoss + STAL 小目标感知标签分配
 （对 `suitcase_wheel`、`luggage_tag` 等 stage 2 小目标更友好），并提供原生
 端到端推理。

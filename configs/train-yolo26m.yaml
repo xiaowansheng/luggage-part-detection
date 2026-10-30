@@ -11,9 +11,10 @@
 # 用法（仓库根目录）：
 #   python scripts/train.py --config configs/train-yolo26m.yaml
 #
-# 预训练权重 yolo26m.pt（44 MB）**不入库**：.gitignore 的 /*.pt 规则覆盖根目录所有权重，
-# 只有 yolo26n.pt 开了例外。首次使用前下到仓库根目录（文件名必须与 model.variant 一致，
-# 否则 train.py 会直接退出，防止 meta.json 记录错规模）：
+# 预训练权重 yolo26m.pt（44 MB）**已随仓库分发**（.gitignore 为它和 yolo26n.pt 各开了
+# 一条例外，根目录其他 *.pt 仍被忽略），clone 后直接可用。文件名必须与 model.variant
+# 一致，否则 train.py 会直接退出，防止 meta.json 记录错规模。
+# 权重丢失或损坏时重新下载：
 #   https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26m.pt
 # 国内镜像与下载完整性校验见 docs/训练指南.md 1.3。
 #

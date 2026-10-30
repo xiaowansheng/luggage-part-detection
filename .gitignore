@@ -81,7 +81,9 @@ models/*.engine
 /*.onnx
 /*.engine
 # 例外：COCO 预训练权重随仓库分发，clone 后无需重新下载
+# 代价是仓库体积变大（n 5.5 MB + m 44 MB），换更大规模前先想清楚要不要入库
 !/yolo26n.pt
+!/yolo26m.pt
 /runs/
 
 # IDE
