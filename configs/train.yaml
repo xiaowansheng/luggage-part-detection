@@ -1,5 +1,9 @@
 # 训练与评估配置（对应设计文档第 5、6 节）
 # 用法：python scripts/train.py --config configs/train.yaml --classes configs/classes.yaml
+#
+# 参数生效规则：train 段与 augmentation 段的键会全量透传给 ultralytics 的 model.train()，
+# 键名在启动时校验——拼错或写不支持的参数会直接报错退出，不会静默失效。
+# 下列数值除注明外均为 ultralytics 默认值，写出来是为了显式可见与便于调整，不改变既有行为。
 
 experiment:
   name: suitcase-parts-v1
@@ -20,6 +24,7 @@ model:
   # 因此导出侧换头不需要重训，见下方 export.head
   variant: yolo26n
   # 输入分辨率：默认 1,280 起步（设计文档 V1.2 4.4：小目标检出不足时评估两阶段裁剪检测）
+  # 只在本段配置；写进 train 段会被脚本拒绝（避免「改了没生效」的歧义）
   imgsz: 1280
 
 export:
@@ -31,18 +36,71 @@ export:
   head: one-to-many
 
 train:
+  # 由脚本接管的键（data / project / name / exist_ok / resume）禁止在此覆盖：
+  # 它们由 train.py 按 experiment.name 与生成的 dataset.yaml 决定。
+
+  # ── 轮次、批量与可复现性 ───────────────────────────────────
   epochs: 100
   batch: 16
-  # auto / cpu / 0
-  device: auto
-  workers: 8
+  # 早停耐心值：连续 N 轮验证无提升即停（ultralytics 默认 100，项目收紧到 20）
   patience: 20
-  optimizer: auto
-  lr0: 0.01
-  # 早停与最优权重由 ultralytics 自身机制管理
+  # 每 N 轮额外存一次 checkpoint；-1 = 只留 last.pt 与 best.pt
+  save_period: -1
+  seed: 0
+  # true = 关闭非确定性算子，同配置可复现；会略微降低吞吐，追求速度可改 false
+  deterministic: true
+
+  # ── 设备与数据加载 ────────────────────────────────────────
+  # auto / cpu / 0 / 0,1
+  device: auto
+  # 数据加载进程；Windows 下卡在数据加载时降到 0~4
+  workers: 8
+  # false / ram / disk：ram 把解码后的图片常驻内存，1280 分辨率下很吃内存
   cache: false
+  # 混合精度；CPU 训练自动忽略
+  amp: true
+
+  # ── 优化器与学习率 ────────────────────────────────────────
+  # optimizer: auto 时 ultralytics 会**忽略并覆盖** lr0 与 momentum（日志里有明说），
+  # 并把 warmup_bias_lr 强制设为 0；weight_decay 不受影响。
+  # auto 的判据（engine/trainer.py::build_optimizer）：
+  #   iterations = ceil(图片数 / max(batch, 64)) × epochs
+  #   iterations > 10000 → SGD,  lr0=0.01,  momentum=0.9
+  #   否则              → AdamW, lr0=0.002×5/(4+nc), momentum=0.9（本项目 nc=7 → 0.000909）
+  # 临界点会随轮次漂移：6400 张 @100 轮、4267 张 @150 轮就翻档——
+  # 同一份数据改 epochs 可能把优化器从 AdamW 换成 SGD（学习率差 11 倍）。
+  # 要可复现、要横向对比，就显式写优化器名（SGD / AdamW / Adam / NAdam / RAdam ...）。
+  optimizer: auto
+  # 初始学习率
+  lr0: 0.01
+  # 末端学习率系数：最终 lr = lr0 * lrf
+  lrf: 0.01
+  momentum: 0.937
+  weight_decay: 0.0005
+  # true = 余弦退火，默认线性衰减
+  cos_lr: false
+
+  # ── 预热 ──────────────────────────────────────────────────
+  # 前 N 轮线性预热（支持小数，如 0.5 轮）
+  warmup_epochs: 3.0
+  warmup_momentum: 0.8
+  warmup_bias_lr: 0.1
+
+  # ── 损失权重 ──────────────────────────────────────────────
+  # 定位 / 分类 / DFL 三项损失的增益，一般不动；小目标召回差时可试 box 上调
+  box: 7.5
+  cls: 0.5
+  dfl: 1.5
+
+  # ── 训练过程输出 ──────────────────────────────────────────
+  # 每轮跑验证集；false 会让早停与 best.pt 选择失效，不建议关
+  val: true
+  # 生成 results.png / PR 曲线等训练图表
+  plots: true
 
 augmentation:
+  # 同 train 段一样按 ultralytics 参数名透传，可自行添加 shear / perspective /
+  # copy_paste / erasing / bgr / auto_augment 等（默认值见 ultralytics cfg）
   hsv_h: 0.015
   hsv_s: 0.7
   hsv_v: 0.4
@@ -53,6 +111,7 @@ augmentation:
   fliplr: 0.5
   mosaic: 1.0
   mixup: 0.1
+  # 最后 N 轮关闭 mosaic，让模型收尾阶段见到真实分布（训练调度参数，放此处集中管理）
   close_mosaic: 10
 
 dataset:

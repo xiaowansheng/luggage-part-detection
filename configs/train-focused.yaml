@@ -1,0 +1,147 @@
+# 聚焦目标的训练配置（对照实验，不影响基线）
+#
+# 目标：让模型把注意力放在行李箱部件本身，而不是「目标旁边是什么」——
+# 抑制地面纹理、场地灯光、相机色彩这些伪相关特征。
+#
+# 与 configs/train.yaml 的关系：
+#   - 基线 train.yaml 一行不改，本文件是独立实验：实验名不同，产物落到
+#     models/suitcase-parts-focus-v1/，不会覆盖基线
+#   - 预训练底座仍是仓库根目录的 yolo26n.pt，只读加载，训练不会改写它
+#   - 数据集、类别表、划分方式、评估口径全部沿用基线，改动只在训练期
+#
+# 用法（仓库根目录）：
+#   python scripts/train.py --config configs/train-focused.yaml
+#
+# 判断是否有效：同时看 in-domain 与 cross-domain 两组 mAP，只看同域会得出错误结论，
+# 方法与指标定义见 docs/泛化能力提升.md 第 1、2 节。
+#
+# 当前数据量约 800 张，属「可行性验证」量级（设计文档 5.2：验证 500~1,000 张，
+# 第一版模型 2,000~5,000 张）。这个量级的合理预期是「跑通链路 + 验证 7 类能分开」，
+# eval.targets 里的 mAP50 ≥ 0.85 是量产目标，不适用于此。
+# 另注意：8:1:1 划分后 val / test 各约 80 张，指标方差很大，
+# 单次评估之间 ±3~5 个点不能当作真实差异，比较改动时至少固定同一个 split。
+
+experiment:
+  name: suitcase-parts-focus-v1
+  # 底座不变：COCO 80 类预训练权重，只读加载
+  base_weights: yolo26n.pt
+
+model:
+  variant: yolo26n
+  # 保持 1280：降到 960 会先牺牲 suitcase_wheel 与 luggage_tag
+  imgsz: 1280
+
+export:
+  head: one-to-many
+
+train:
+  # ── 底座保护：别让少量目标域样本把 COCO 通用特征洗掉 ──────────
+  # optimizer 必须显式写：auto 会忽略 lr0 / momentum 自行推导，判据里还含 epochs——
+  # 数据量过 4267 张（@150 轮）就会从 AdamW 0.000909 跳到 SGD 0.01，学习率差 11 倍，
+  # 同一份配置换个轮次就换了优化器，没法做横向对比。
+  #
+  # 当前约 800 张 @150 轮 → iterations ≈ 1950，远低于 10000，auto 会选 AdamW。
+  # 这里固定 AdamW 0.001：与该档位基本一致，又不受轮次影响而漂移。
+  # 后续数据涨到 4000 张以上时，再评估换成 SGD + 0.005（约为 auto 大数据档位的一半）。
+  optimizer: AdamW
+  lr0: 0.001
+  lrf: 0.01
+  # AdamW 下 momentum 是 beta1，标准值 0.9（auto 也用 0.9）；
+  # 0.937 是 SGD 的惯例值，混用会让一阶动量偏高
+  momentum: 0.9
+  # 略高于默认 0.0005：压低对「只有这几个场地才成立」的特征的依赖
+  weight_decay: 0.0007
+
+  # 冻结浅层是更硬的手段，但有两个前提，数据没到位前不要开：
+  #   1) ultralytics 冻结的只是梯度，BN 的 running stats 仍在更新，特征分布照样会漂
+  #   2) 数据量小时冻结会让容量不足，通常不如全量微调 + 低 lr
+  # 数据量上到 3000 张以上、且确认瓶颈在「域特征过拟合」时再解注释试：
+  # freeze: 10
+
+  # 低 lr 收敛慢，轮次与耐心值相应放宽；注意与基线的 100 轮不等长，横向对比时留意
+  epochs: 150
+  batch: 16
+  # 跨域验证信号噪声比同域大，过早停容易停在偶然的最优点
+  patience: 30
+
+  # 设备与加载：与基线一致
+  device: auto
+  workers: 8
+  cache: false
+  amp: true
+
+  save_period: -1
+  seed: 0
+  deterministic: true
+
+  cos_lr: false
+  warmup_epochs: 3.0
+  warmup_momentum: 0.8
+  warmup_bias_lr: 0.1
+
+  # 损失权重维持默认：这里不是「目标被背景带偏」的调节点
+  box: 7.5
+  cls: 0.5
+  dfl: 1.5
+
+  val: true
+  plots: true
+
+  # 多尺度训练（imgsz 在 0.5~1.5 倍间抖动）能扩尺度分布，但下限会掉到 640，
+  # luggage_tag 这类小目标在低端直接消失。先确认小目标指标够用再开。
+  # multi_scale: true
+
+augmentation:
+  # ── 弱化环境、强化目标本身 ────────────────────────────────
+  # 颜色：让模型别把「某种色温/品牌配色」当成部件线索。
+  # 800 张时色相抖动保持默认 0.015——再高会让「黑色轮子」这类语义线索变模糊
+  hsv_h: 0.015
+  hsv_s: 0.7
+  hsv_v: 0.4
+
+  # 几何：覆盖机位与距离差异，这是「换场地就崩」最常见的来源。
+  # 但 800 张属小数据，强度整体收一档：多项强变换叠加会让模型去拟合「增强后的伪分布」，
+  # 表现为 train loss 正常下降而 val / test 双低（docs/泛化能力提升.md 4.2③）。
+  perspective: 0.0005
+  shear: 1.0
+  scale: 0.5
+  translate: 0.1
+  # 2D 旋转模拟不了 3D 姿态（平放/侧翻只能靠实拍），保持小幅
+  degrees: 5.0
+
+  # 打破「轮子必在下、拉杆必在上」的重力伪先验
+  flipud: 0.2
+  fliplr: 0.5
+
+  # mosaic 是最强的背景扰动近似：4 张图拼接，目标周围的上下文不断变化
+  mosaic: 1.0
+  # mixup 是半透明叠加，会产生重影框、糊掉目标边界，与「专注目标」相悖，关掉
+  mixup: 0.0
+  # 收尾阶段留更长窗口给真实单图分布
+  close_mosaic: 15
+
+dataset:
+  root: datasets
+  images_dir: images
+  labels_dir: labels
+  split_ratio: [0.8, 0.1, 0.1]
+  split_by: batch_prefix
+  split_seed: 42
+  # 800 张按 8:1:1 划分后 val / test 各约 80 张，指标方差很大。
+  # 按批次分组的副作用：批次数少于 8 时 test 分不出来（1~2 个批次还会让 val 为空、脚本直接退出）。
+  # 批次不够就手工把整批数据移到 images/test 与 labels/test，别用随机划分，
+  # 否则相邻帧会同时进训练集和测试集，指标虚高。
+
+output:
+  dir: models
+
+eval:
+  conf: 0.001
+  iou: 0.7
+  split: test
+  targets:
+    map50: 0.85
+    key_classes: [suitcase_body, telescopic_handle, suitcase_wheel]
+    key_classes_min_ap50: 0.85
+    small_classes: [luggage_tag]
+    small_classes_min_ap50: 0.75

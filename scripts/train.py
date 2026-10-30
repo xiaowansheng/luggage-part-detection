@@ -78,6 +78,65 @@ def resolve_base_weights(exp_cfg: dict, model_cfg: dict) -> tuple[str, str]:
     return base, variant
 
 
+# 由 train.py 接管的训练参数：写进 yaml 会绕过数据集与产物目录的一致性约束
+_RESERVED_TRAIN_KEYS = frozenset(
+    {"data", "project", "name", "exist_ok", "resume", "model", "task", "mode", "cfg"}
+)
+
+
+def _legal_train_keys() -> set[str] | None:
+    """ultralytics 的合法训练参数集合；导入失败时返回 None 表示跳过校验。"""
+    try:
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+    except Exception:
+        return None
+    return set(DEFAULT_CFG_DICT)
+
+
+def collect_train_kwargs(tcfg: dict, aug: dict | None = None) -> dict:
+    """把 train / augmentation 两段合并成 model.train() 的 kwargs。
+
+    校验规则（避免「配了却没生效」这类静默故障）：
+    - 键名必须是 ultralytics 合法训练参数，否则退出并列出非法项——拼错不会静默忽略；
+    - 键名不得是脚本接管的项（data/project/name/exist_ok/resume 等），这些由 train.py
+      按 experiment.name 与生成的 dataset.yaml 决定；
+    - 两段重名时以 augmentation 为准（分组更具体）。
+
+    device 允许写 auto / 留空，规整成 None 交给 ultralytics 自动选择。
+    数值类型不做转换：yaml 里应写数字而非字符串，类型不符由 ultralytics 自己报错。
+    """
+    merged = {**tcfg, **(aug or {})}
+
+    legal = _legal_train_keys()
+    if legal is None:
+        print("[警告] 未安装 ultralytics，跳过训练参数名校验")
+    else:
+        reserved = sorted(set(merged) & _RESERVED_TRAIN_KEYS)
+        if reserved:
+            sys.exit(
+                f"train/augmentation 段出现由脚本接管的参数: {', '.join(reserved)}\n"
+                "这些值由 train.py 按 experiment.name 与 dataset.yaml 生成，"
+                "写进配置会绕过产物目录与数据集的一致性约束，请删除。"
+            )
+        unknown = sorted(set(merged) - legal)
+        if unknown:
+            sys.exit(
+                f"未知的训练参数: {', '.join(unknown)}\n"
+                "参数名必须是 ultralytics 合法键（epochs / lr0 / weight_decay / cos_lr …），"
+                "拼错不会生效。查看全集：\n"
+                '  python -c "from ultralytics.cfg import DEFAULT_CFG_DICT as D; '
+                'print(sorted(D))"'
+            )
+
+    if "device" in merged:
+        device = merged["device"]
+        merged["device"] = None if device in ("auto", "") or device is None else device
+
+    # yaml 里写 `mixup:` 留空等价于不配置，不把 None 传给 ultralytics；
+    # 键名校验在过滤之前做，空值的拼写错误同样要报出来。device 的 None 是合法语义，保留。
+    return {k: v for k, v in merged.items() if v is not None or k == "device"}
+
+
 def main() -> None:
     args = parse_args()
     train_cfg = load_yaml(resolve(args.config))
@@ -89,6 +148,9 @@ def main() -> None:
     base_weights, variant = resolve_base_weights(train_cfg["experiment"], model_cfg)
     tcfg = train_cfg["train"]
     aug = dict(train_cfg.get("augmentation") or {})
+    # imgsz 属于 model 段：两处都能配会造成「改了没生效」的歧义
+    if "imgsz" in tcfg or "imgsz" in aug:
+        sys.exit("imgsz 属于 model 段（model.imgsz），不要在 train/augmentation 段重复配置")
     out_dir = resolve(train_cfg.get("output", {}).get("dir", "models")) / exp
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -113,30 +175,27 @@ def main() -> None:
     epochs = args.epochs or int(tcfg.get("epochs", 100))
     batch = args.batch or int(tcfg.get("batch", 16))
     imgsz = args.imgsz or int(model_cfg.get("imgsz", 1280))
-    device_name = args.device or tcfg.get("device", "auto")
+    device_name = args.device or str(tcfg.get("device") or "auto")
     if args.epochs or args.batch or args.imgsz or args.device:
         print(
             f"[覆盖] epochs={epochs} batch={batch} imgsz={imgsz} device={device_name}"
             "（命令行覆盖，configs/train.yaml 未改动）"
         )
-    device = None if device_name in ("auto", "") else device_name
+
+    # train / augmentation 两段的参数全量透传给 ultralytics（键名启动时已校验）
+    train_kwargs = collect_train_kwargs({**tcfg, "epochs": epochs, "batch": batch}, aug)
+    train_kwargs.update(
+        imgsz=imgsz,
+        device=None if device_name in ("auto", "") else device_name,
+    )
 
     model.train(
         data=str(data_yaml),
-        epochs=epochs,
-        imgsz=imgsz,
-        batch=batch,
-        device=device,
-        workers=int(tcfg.get("workers", 8)),
-        patience=int(tcfg.get("patience", 20)),
-        optimizer=tcfg.get("optimizer", "auto"),
-        lr0=float(tcfg.get("lr0", 0.01)),
-        cache=bool(tcfg.get("cache", False)),
         project=str(resolve(train_cfg.get("output", {}).get("dir", "models"))),
         name=exp,
         exist_ok=True,
         resume=bool(args.resume),
-        **{k: v for k, v in aug.items() if v is not None},
+        **train_kwargs,
     )
 
     best_path = out_dir / "weights" / "best.pt"

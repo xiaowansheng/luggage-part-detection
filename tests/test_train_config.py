@@ -1,9 +1,10 @@
-"""训练配置解析：预训练权重与模型规模的一致性（scripts/train.py）。"""
+"""训练配置解析：预训练权重一致性、训练参数透传与校验（scripts/train.py）。"""
 from __future__ import annotations
 
 import pytest
 
-from scripts.train import resolve_base_weights
+from scripts import train as train_module
+from scripts.train import collect_train_kwargs, resolve_base_weights
 
 
 class TestResolveBaseWeights:
@@ -49,3 +50,92 @@ class TestResolveBaseWeights:
         """自定义权重缺少 variant 时无法记录规模，直接退出。"""
         with pytest.raises(SystemExit):
             resolve_base_weights({"base_weights": "models/v0/weights/best.pt"}, {})
+
+
+@pytest.fixture
+def fake_legal_keys(monkeypatch):
+    """固定合法键集合，避免测试依赖 ultralytics 是否安装。"""
+    keys = {"epochs", "batch", "patience", "device", "cache", "lr0", "mosaic", "weight_decay"}
+    monkeypatch.setattr(train_module, "_legal_train_keys", lambda: keys)
+    return keys
+
+
+class TestCollectTrainKwargs:
+    """train / augmentation 两段合并为 model.train() 的 kwargs。"""
+
+    def test_empty_sections(self, fake_legal_keys):
+        """两段都空时不传任何额外参数，走 ultralytics 默认值。"""
+        assert collect_train_kwargs({}, None) == {}
+
+    def test_augmentation_overrides_train(self, fake_legal_keys):
+        """同名键以 augmentation 为准（分组更具体）。"""
+        out = collect_train_kwargs({"epochs": 50, "mosaic": 0.5}, {"mosaic": 1.0})
+        assert out["epochs"] == 50
+        assert out["mosaic"] == 1.0
+
+    def test_device_auto_becomes_none(self, fake_legal_keys):
+        """auto / 空串规整为 None，交给 ultralytics 自动选设备。"""
+        assert collect_train_kwargs({"device": "auto"}, {})["device"] is None
+        assert collect_train_kwargs({"device": ""}, {})["device"] is None
+
+    def test_device_values_pass_through(self, fake_legal_keys):
+        """显式设备原样透传（含 GPU 序号 0，不能被当成空值）。"""
+        assert collect_train_kwargs({"device": "cuda:0"}, {})["device"] == "cuda:0"
+        assert collect_train_kwargs({"device": 0}, {})["device"] == 0
+
+    def test_none_values_dropped(self, fake_legal_keys):
+        """yaml 里留空的参数不传给 ultralytics（None 会被当成显式取值）。"""
+        out = collect_train_kwargs({"epochs": 10, "mosaic": None}, {})
+        assert "mosaic" not in out
+        assert out["epochs"] == 10
+
+    def test_none_value_still_validated(self, fake_legal_keys):
+        """空值不能绕过键名校验：拼错的键即使留空也要报错。"""
+        with pytest.raises(SystemExit) as exc:
+            collect_train_kwargs({"mosaik": None}, {})
+        assert "mosaik" in str(exc.value)
+
+    def test_unknown_key_exits(self, fake_legal_keys):
+        """拼错的参数名直接退出，避免「配了却没生效」。"""
+        with pytest.raises(SystemExit) as exc:
+            collect_train_kwargs({"weight_deacy": 0.0005}, {})
+        assert "未知的训练参数" in str(exc.value)
+        assert "weight_deacy" in str(exc.value)
+
+    def test_reserved_key_exits(self, fake_legal_keys, monkeypatch):
+        """由脚本接管的键被拒绝，防止绕过产物目录与数据集一致性约束。"""
+        monkeypatch.setattr(
+            train_module, "_legal_train_keys", lambda: {"epochs", "data", "project", "name"}
+        )
+        with pytest.raises(SystemExit) as exc:
+            collect_train_kwargs({"data": "datasets/other.yaml"}, {})
+        assert "由脚本接管" in str(exc.value)
+
+    def test_skips_validation_without_ultralytics(self, monkeypatch):
+        """ultralytics 不可用时跳过参数名校验，不阻断其余流程。"""
+        monkeypatch.setattr(train_module, "_legal_train_keys", lambda: None)
+        assert collect_train_kwargs({"anything": 1}, {}) == {"anything": 1}
+
+
+class TestRepoConfigs:
+    """仓库内所有训练配置都要能通过参数名校验（防止改配置时写出无效参数）。"""
+
+    def test_all_train_configs_valid(self):
+        from pathlib import Path
+
+        import yaml
+
+        root = Path(__file__).resolve().parents[1]
+        configs = sorted((root / "configs").glob("*.yaml"))
+        assert configs, "configs/ 下没有 yaml 配置"
+
+        checked = []
+        for path in configs:
+            cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            # classes.yaml 这类非训练配置没有 train / experiment 段，跳过
+            if "train" not in cfg or "experiment" not in cfg:
+                continue
+            collect_train_kwargs(dict(cfg["train"]), cfg.get("augmentation"))
+            checked.append(path.name)
+
+        assert "train.yaml" in checked, f"未校验到基线配置，实际: {checked}"

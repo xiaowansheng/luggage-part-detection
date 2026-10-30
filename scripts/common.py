@@ -131,6 +131,15 @@ def build_dataset_yaml(
     if counts.get("train", 0) == 0 or counts.get("val", 0) == 0:
         sys.exit("train/val 划分为空，无法训练：请补充数据或调整 split_ratio")
 
+    if counts.get("test", 0) == 0:
+        # 按批次分组时，批次数不足会让 8:1:1 分不出 test（实测至少需要 8 个批次）。
+        # 不阻断训练，但评估阶段会无数据可用，必须提前说清楚。
+        print(
+            "[警告] test 划分为空：训练可以继续，但 evaluate.py --split test 将无数据可用。\n"
+            "        按批次分组时 8:1:1 至少需要 8 个批次才能分出 test；"
+            "批次不够就手工把整批移入 images/test 与 labels/test。"
+        )
+
     root = resolve(ds_cfg.get("root", "datasets"))
     names = {c["id"]: c["name"] for c in classes_cfg["classes"]}
     data = {
