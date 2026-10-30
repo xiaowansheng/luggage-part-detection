@@ -1,0 +1,120 @@
+# YOLO26m 规模对照训练配置（设计文档 4.2：规模在 n / s / m 之间按实测选定）
+#
+# 与 configs/train.yaml 的关系：
+#   - 基线 train.yaml 一行不改。本文件是独立实验：实验名不同，产物落到
+#     models/suitcase-parts-v1-yolo26m/，不会覆盖基线
+#   - 除预训练权重与模型规模外，train / augmentation / dataset / eval 各段与基线
+#     **逐项一致**——做规模对比时差异必须只来自模型容量，顺手改学习率或增强，
+#     结论就不再是「m 比 n 好/差」，而是「这堆改动合起来好/差」
+#   - 数据集、类别表（configs/classes.yaml）、划分方式、评估口径全部沿用基线
+#
+# 用法（仓库根目录）：
+#   python scripts/train.py --config configs/train-yolo26m.yaml
+#
+# 预训练权重 yolo26m.pt（44 MB）**不入库**：.gitignore 的 /*.pt 规则覆盖根目录所有权重，
+# 只有 yolo26n.pt 开了例外。首次使用前下到仓库根目录（文件名必须与 model.variant 一致，
+# 否则 train.py 会直接退出，防止 meta.json 记录错规模）：
+#   https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26m.pt
+# 国内镜像与下载完整性校验见 docs/训练指南.md 1.3。
+#
+# 代价提醒：m 参数量 21.9 M，是 n（2.57 M）的 8.5 倍，1280 分辨率下显存占用与单步
+# 耗时同步上涨；权重文件本身也有 44 MB（n 是 5.5 MB）。
+# 本机只装了 CPU 版 torch，跑 m 不现实；请在 GPU 机器上训练。
+
+experiment:
+  name: suitcase-parts-v1-yolo26m
+  base_weights: yolo26m.pt
+
+model:
+  # 必须与 base_weights 的文件名一致（train.py 会交叉校验并记录到 meta.json）
+  variant: yolo26m
+  # 与基线一致：降到 960 会先牺牲 suitcase_wheel 与 luggage_tag，规模对比阶段不动它
+  imgsz: 1280
+
+export:
+  # 与基线一致：one-to-many（需 NMS，精度略高）。
+  # 双头模型训练时两个头都训，换 end-to-end 导出不需要重训
+  head: one-to-many
+
+train:
+  # ── 轮次、批量与可复现性（与基线一致）────────────────────
+  epochs: 100
+  # m 比 n 吃显存：24GB 卡上 1280 / batch 16 + AMP 通常能跑，8~12GB 卡会 OOM。
+  # OOM 时把这里降到 8——auto 优化器的档位判据是 ceil(图片数 / max(batch, 64)) × epochs，
+  # batch ≤ 64 时 max(batch, 64) 恒为 64，改 batch 不会把优化器从 AdamW/SGD 换档位；
+  # 但同一批对比里 n 与 m 的 batch 要保持一致，否则差异里混进了批量大小的影响
+  batch: 16
+  patience: 20
+  save_period: -1
+  seed: 0
+  deterministic: true
+
+  # ── 设备与数据加载 ──────────────────────────────────────
+  device: auto
+  # 1280 分辨率下 dataloader 是常见瓶颈；CPU 核少时降到 4
+  workers: 8
+  cache: false
+  amp: true
+
+  # ── 优化器与学习率（与基线一致，故意不手写优化器名）──────────
+  # auto 会按迭代次数自动选档：>10000 步走 SGD lr0=0.01，否则 AdamW
+  # lr0 = 0.002 × 5 / (4 + nc)（nc=7 → 0.000909），并忽略此处写的 lr0 / momentum。
+  # 规模对比的前提是两份配置走同一档位——m 与 n 用同一份数据、同一轮次，
+  # 迭代次数完全相同，档位必然一致，这正是这里保留 auto 的原因。
+  # 若之后要单独调 m 的学习率，改成显式优化器名并同步改基线，否则两边的档位会漂移
+  optimizer: auto
+  lr0: 0.01
+  lrf: 0.01
+  momentum: 0.937
+  weight_decay: 0.0005
+  cos_lr: false
+
+  warmup_epochs: 3.0
+  warmup_momentum: 0.8
+  warmup_bias_lr: 0.1
+
+  box: 7.5
+  cls: 0.5
+  dfl: 1.5
+
+  val: true
+  plots: true
+
+augmentation:
+  # 与基线逐项一致：规模对比时增强强度必须是常量，否则「m 更强」可能只是
+  # 它把增强后的伪分布拟合得更好（docs/泛化能力提升.md 4.2③）
+  hsv_h: 0.015
+  hsv_s: 0.7
+  hsv_v: 0.4
+  degrees: 5.0
+  translate: 0.1
+  scale: 0.5
+  flipud: 0.0
+  fliplr: 0.5
+  mosaic: 1.0
+  mixup: 0.1
+  close_mosaic: 10
+
+dataset:
+  # 与基线一致：同一份划分，n 与 m 才可比（split_seed 也不能动）
+  root: datasets
+  images_dir: images
+  labels_dir: labels
+  split_ratio: [0.8, 0.1, 0.1]
+  split_by: batch_prefix
+  split_seed: 42
+
+output:
+  dir: models
+
+eval:
+  # 与基线一致，指标才能直接摆到一张表里比
+  conf: 0.001
+  iou: 0.7
+  split: test
+  targets:
+    map50: 0.85
+    key_classes: [suitcase_body, telescopic_handle, suitcase_wheel]
+    key_classes_min_ap50: 0.85
+    small_classes: [luggage_tag]
+    small_classes_min_ap50: 0.75
