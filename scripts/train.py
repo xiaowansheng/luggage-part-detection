@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import build_dataset_yaml, load_yaml, resolve, save_meta  # noqa: E402
+from common import build_dataset_yaml, load_meta, load_yaml, resolve, save_meta  # noqa: E402
 
 # 官方规模权重名（yolo26n / yolo26s …）：文件名即模型规模，可与 variant 交叉校验
 _SCALE_WEIGHT = re.compile(r"yolo\d+[nsmlx]")
@@ -24,7 +24,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="训练行李箱部件检测模型")
     parser.add_argument("--config", default="configs/train.yaml")
     parser.add_argument("--classes", default="configs/classes.yaml")
-    parser.add_argument("--resume", action="store_true", help="从上次中断处继续训练")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="从本实验的 models/<实验名>/weights/last.pt 继续训练（不能与 --epochs 同用）",
+    )
     parser.add_argument(
         "--allow-random-split",
         action="store_true",
@@ -76,6 +80,28 @@ def resolve_base_weights(exp_cfg: dict, model_cfg: dict) -> tuple[str, str]:
             "以便 meta.json 记录训练所用规模"
         )
     return base, variant
+
+
+def resolve_load_weights(base_weights: str, out_dir: Path, resume: bool) -> str:
+    """决定本次训练实际加载的权重文件。
+
+    续训必须从本实验的 weights/last.pt 加载，不能拿 base_weights 顶替：
+    ultralytics 在 Model.train() 里把 self.ckpt_path 当作断点路径
+    （engine/model.py：`args["resume"] = self.ckpt_path`），check_resume 随后用该文件的
+    train_args 整体替换训练参数（含 project / name / epochs）。拿 yolo26m.pt 这类预训练
+    权重续训，会按它自带的 project=YOLO26 另建目录，并在 resume_training 里因
+    epoch=-1 断言「已训完，无法续训」。
+    """
+    if not resume:
+        return base_weights
+    last_path = out_dir / "weights" / "last.pt"
+    if not last_path.exists():
+        sys.exit(
+            f"--resume 需要断点权重，但未找到: {last_path}\n"
+            "续训只续同一个实验：确认 experiment.name 与中断时一致，"
+            "或去掉 --resume 从头训练。"
+        )
+    return str(last_path)
 
 
 # 由 train.py 接管的训练参数：写进 yaml 会绕过数据集与产物目录的一致性约束
@@ -139,6 +165,14 @@ def collect_train_kwargs(tcfg: dict, aug: dict | None = None) -> dict:
 
 def main() -> None:
     args = parse_args()
+    # 续训的轮次以断点为准（epochs 不在 ultralytics 的 resume 可覆盖白名单里），
+    # 同时给 --epochs 会让「明明传了覆盖却没生效」，直接拒绝
+    if args.resume and args.epochs:
+        sys.exit(
+            "--resume 与 --epochs 不能同时使用：续训沿用断点里的轮次，"
+            "ultralytics 只允许覆盖 imgsz / batch / device / workers / patience 等少数参数。\n"
+            "要改轮次请换 experiment.name 新建实验。"
+        )
     train_cfg = load_yaml(resolve(args.config))
     classes_cfg = load_yaml(resolve(args.classes))
 
@@ -152,23 +186,62 @@ def main() -> None:
     if "imgsz" in tcfg or "imgsz" in aug:
         sys.exit("imgsz 属于 model 段（model.imgsz），不要在 train/augmentation 段重复配置")
     out_dir = resolve(train_cfg.get("output", {}).get("dir", "models")) / exp
-    out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[模型] 预训练权重: {base_weights}（规模 {variant}）")
+    # 续训必须从本实验的 last.pt 加载（见 resolve_load_weights 的说明）
+    load_weights = resolve_load_weights(base_weights, out_dir, args.resume)
+    if args.resume:
+        # 续训不读预训练权重，但 meta.json 的溯源要沿用原实验：save_meta 是
+        # existing.update(meta)，直接用当前配置会改写历史记录。
+        # 中断于首轮时还没有 meta.json，退回当前配置——那本来就是同一次实验。
+        prev_meta = load_meta(Path(load_weights))
+        prev_variant = str(prev_meta.get("variant") or "")
+        prev_base = str(prev_meta.get("base_weights") or "")
+        if prev_variant and variant and prev_variant != variant:
+            sys.exit(
+                f"配置与断点规模不一致：model.variant={variant}，"
+                f"但断点 {load_weights} 属于 {prev_variant} 实验。\n"
+                "续训沿用断点里的模型结构，改配置的规模不会生效，请改回原规模。"
+            )
+        if prev_base and base_weights and prev_base != base_weights:
+            # 续训根本不加载预训练权重，改了也不会生效；不提示就成了静默失败
+            print(
+                f"[警告] 续训不加载预训练权重，配置里的 base_weights={base_weights} 不生效，"
+                f"meta.json 沿用断点来源 {prev_base}"
+            )
+        base_weights = prev_base or base_weights
+        variant = prev_variant or variant
+        print(f"[模型] 继续训练，断点权重: {load_weights}（规模 {variant}）")
+    else:
+        print(f"[模型] 预训练权重: {load_weights}（规模 {variant}）")
+
+    # 目录在断点校验之后再建：--resume 找不到 last.pt 时不留空目录
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. 数据划分 + dataset.yaml（设计文档 6.1 步骤 1~3）
     data_yaml = build_dataset_yaml(train_cfg, classes_cfg, allow_random_split=args.allow_random_split)
 
-    # 2. 加载 COCO 预训练权重做迁移学习（设计文档 6.1 步骤 4）
+    # 2. 加载 COCO 预训练权重做迁移学习（设计文档 6.1 步骤 4）；续训时加载断点
     from ultralytics import YOLO
 
     try:
-        model = YOLO(base_weights)
+        model = YOLO(load_weights)
     except Exception as exc:
-        sys.exit(
-            f"加载预训练权重失败: {exc}\n"
-            f"若是下载失败，请手动将 {base_weights} 放到仓库根目录后重试。"
+        hint = (
+            f"断点权重可能已损坏，无法续训: {load_weights}"
+            if args.resume
+            else f"若是下载失败，请手动将 {load_weights} 放到仓库根目录后重试。"
         )
+        sys.exit(f"加载权重失败: {exc}\n{hint}")
+
+    # 续训不会重建检测头，类别数必须与断点一致，否则标签 id 会被静默按新类别解释
+    if args.resume:
+        ckpt_nc = int(getattr(model.model, "nc", 0) or 0)
+        expected_nc = len(classes_cfg["classes"])
+        if ckpt_nc and ckpt_nc != expected_nc:
+            sys.exit(
+                f"类别数与断点不一致：断点 {ckpt_nc} 类，classes.yaml 有 {expected_nc} 类。\n"
+                "续训不重建检测头，改类别请换 experiment.name 重新训练。"
+            )
 
     # 3. 训练（设计文档 6.1 步骤 5：在验证集上调参由 ultralytics 早停/最优权重机制承接）
     # 命令行覆盖（调试台用）：只影响本次运行，并写进 meta.json 保证产物可追溯
@@ -176,11 +249,19 @@ def main() -> None:
     batch = args.batch or int(tcfg.get("batch", 16))
     imgsz = args.imgsz or int(model_cfg.get("imgsz", 1280))
     device_name = args.device or str(tcfg.get("device") or "auto")
-    if args.epochs or args.batch or args.imgsz or args.device:
-        print(
-            f"[覆盖] epochs={epochs} batch={batch} imgsz={imgsz} device={device_name}"
-            "（命令行覆盖，configs/train.yaml 未改动）"
+    # 只打印真正被覆盖的项：续训时 epochs 由断点决定，混在里面会让人以为改动了轮次
+    overrides = [
+        f"{key}={value}"
+        for key, value, given in (
+            ("epochs", epochs, args.epochs),
+            ("batch", batch, args.batch),
+            ("imgsz", imgsz, args.imgsz),
+            ("device", device_name, args.device),
         )
+        if given
+    ]
+    if overrides:
+        print(f"[覆盖] {' '.join(overrides)}（命令行覆盖，configs/train.yaml 未改动）")
 
     # train / augmentation 两段的参数全量透传给 ultralytics（键名启动时已校验）
     train_kwargs = collect_train_kwargs({**tcfg, "epochs": epochs, "batch": batch}, aug)
@@ -197,6 +278,10 @@ def main() -> None:
         resume=bool(args.resume),
         **train_kwargs,
     )
+
+    # resume 时 ultralytics 以断点里的 epochs 为准（epochs 不在可覆盖白名单里），
+    # meta 记录实际轮次，否则改过配置后续训会写出错误的轮次
+    epochs = int(getattr(model.trainer, "epochs", epochs))
 
     best_path = out_dir / "weights" / "best.pt"
     if not best_path.exists():

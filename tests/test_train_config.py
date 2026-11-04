@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from scripts import train as train_module
-from scripts.train import collect_train_kwargs, resolve_base_weights
+from scripts.train import collect_train_kwargs, resolve_base_weights, resolve_load_weights
 
 
 class TestResolveBaseWeights:
@@ -50,6 +50,39 @@ class TestResolveBaseWeights:
         """自定义权重缺少 variant 时无法记录规模，直接退出。"""
         with pytest.raises(SystemExit):
             resolve_base_weights({"base_weights": "models/v0/weights/best.pt"}, {})
+
+
+class TestResolveLoadWeights:
+    """续训必须加载本实验的 last.pt：退回预训练权重会让 ultralytics 按 COCO 权重的
+    project/name 另建目录，并在 resume_training 里因 epoch=-1 断言失败。"""
+
+    def test_not_resume_uses_base(self, tmp_path):
+        """从头训练仍加载配置里的预训练权重。"""
+        assert resolve_load_weights("yolo26m.pt", tmp_path, False) == "yolo26m.pt"
+
+    def test_resume_uses_last_pt(self, tmp_path):
+        """续训改用 <实验目录>/weights/last.pt。"""
+        last = tmp_path / "weights" / "last.pt"
+        last.parent.mkdir(parents=True)
+        last.write_bytes(b"")
+        assert resolve_load_weights("yolo26m.pt", tmp_path, True) == str(last)
+
+    def test_resume_without_last_exits(self, tmp_path):
+        """断点不存在时直接退出，不能静默退回预训练权重重新开始。"""
+        with pytest.raises(SystemExit) as exc:
+            resolve_load_weights("yolo26m.pt", tmp_path, True)
+        assert "last.pt" in str(exc.value)
+
+
+class TestResumeArgGuard:
+    """参数组合的拒绝规则：不生效的组合必须报错，不能静默忽略。"""
+
+    def test_resume_with_epochs_exits(self, monkeypatch):
+        """--resume 与 --epochs 互斥：续训的轮次来自断点，传了也不会生效。"""
+        monkeypatch.setattr("sys.argv", ["train.py", "--resume", "--epochs", "5"])
+        with pytest.raises(SystemExit) as exc:
+            train_module.main()
+        assert "--epochs" in str(exc.value)
 
 
 @pytest.fixture
