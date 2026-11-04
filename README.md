@@ -267,7 +267,7 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 ## 模型与导出头（YOLO26 双头）
 
 训练与部署使用 **YOLO26**（ultralytics >= 8.4，v8.4.0 起提供），预训练权重
-`yolo26n.pt`（基线）与 `yolo26m.pt`（规模对照）已随仓库内置在根目录
+`yolo26n.pt`（基线）、`yolo26m.pt` 与 `yolo26l.pt`（规模对照）已随仓库内置在根目录
 （其他规模的下载地址、国内镜像与校验方式见
 [docs/训练指南.md 1.3](docs/训练指南.md)）。相对上一代，它移除了 DFL、内置 ProgLoss + STAL 小目标感知标签分配
 （对 `suitcase_wheel`、`luggage_tag` 等 stage 2 小目标更友好），并提供原生
