@@ -212,6 +212,16 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 
 ### 环境变量（前缀 `SUITCASE_`）
 
+仓库根目录提供 `.env.example`，列出全部变量及默认值；复制后按需取消注释即可：
+
+```bash
+cp .env.example .env       # Windows cmd: copy .env.example .env
+```
+
+`.env` 已被 `.gitignore` 忽略（不入库），且按**进程当前工作目录**读取，需从仓库根目录启动服务。
+优先级：进程环境变量 > `.env` > 下表默认值；生产部署务必设
+`SUITCASE_DEBUG_PAGE_ENABLED=false`。
+
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `SUITCASE_BACKEND` | `auto` | `auto` / `ultralytics` / `onnx` / `mock` |
