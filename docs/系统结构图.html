@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>行李箱部件识别系统 · 系统结构图</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;   /* white-smoke */
+      --color-ink:     #2d3142;   /* jet-black */
+      --color-muted:   #4f5d75;   /* blue-slate */
+      --color-accent:  #eb6c36;   /* atomic-tangerine */
+      --font-sans:     'Geist', 'Noto Sans SC', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif SC', serif;
+      --font-mono:     'Geist Mono', 'Noto Sans SC', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 900px; display: block; }
+
+    .aside {
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-size: 14px;
+      color: var(--color-muted);
+      margin-top: 1rem;
+      line-height: 1.6;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">ARCHITECTURE · LUGGAGE-PART-DETECTION</p>
+    <h1>行李箱部件识别系统 · 系统结构图</h1>
+
+    <svg viewBox="0 0 1000 544" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="luggage-arch-title luggage-arch-desc">
+      <title id="luggage-arch-title">行李箱部件识别系统架构图</title>
+      <desc id="luggage-arch-desc">行李箱部件识别系统的架构图：调用方与调试台经 FastAPI 路由进入检测服务与批量任务 Worker，检测服务调用可切换的检测后端，后端加载本地模型库权重，检测结果与批量任务状态分别落盘到本地运行产物目录。</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+      <!-- ============ ZONES (painted first) ============ -->
+      <!-- Zone 1: FastAPI 服务层 -->
+      <rect x="240" y="64" width="424" height="384" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+      <rect x="396" y="68" width="112" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="452" y="77" fill="rgba(45,49,66,0.40)" font-size="7" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle" letter-spacing="0.14em">FASTAPI 服务层 · APP/</text>
+
+      <!-- Zone 2: 本地推理运行时 -->
+      <rect x="712" y="64" width="264" height="384" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+      <rect x="804" y="68" width="80" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="844" y="77" fill="rgba(45,49,66,0.40)" font-size="7" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle" letter-spacing="0.14em">本地推理运行时</text>
+
+      <!-- ============ ARROWS ============ -->
+      <!-- A1 调用方 -> API 路由 (HTTP) -->
+      <line x1="192" y1="140" x2="288" y2="140" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="204" y="122" width="72" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="240" y="131" fill="#7a8399" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.06em">POST /detect</text>
+
+      <!-- A2 调试台 -> API 路由 (HTTP, 调试通道, 生产可关) -->
+      <path d="M192,260 H208 Q216,260 216,252 V176 Q216,168 224,168 H288" fill="none" stroke="#2e5aa8" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-link)"/>
+      <rect x="160" y="204" width="48" height="14" rx="2" fill="#f5f5f5"/>
+      <text x="206" y="215" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="end" letter-spacing="0.04em">调试专用</text>
+
+      <!-- A3 API -> 检测服务 -->
+      <line x1="370" y1="176" x2="370" y2="224" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="378" y="190" width="44" height="14" rx="2" fill="#f5f5f5"/>
+      <text x="380" y="201" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" letter-spacing="0.04em">同步推理</text>
+
+      <!-- A4 API -> 批量 Worker (异步入队, 跨 A6 处 hop) -->
+      <path d="M616,160 H632 Q640,160 640,168 V228 a8,8 0 0,0 0,16 V364 Q640,372 632,372 H616" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <rect x="586" y="192" width="44" height="14" rx="2" fill="#f5f5f5"/>
+      <text x="628" y="203" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="end" letter-spacing="0.04em">异步入队</text>
+
+      <!-- A5 批量 Worker -> 检测服务 (逐图推理) -->
+      <line x1="420" y1="344" x2="420" y2="296" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="428" y="310" width="44" height="14" rx="2" fill="#f5f5f5"/>
+      <text x="430" y="321" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" letter-spacing="0.04em">逐图推理</text>
+
+      <!-- A6 检测服务 -> 检测后端 -->
+      <path d="M616,236 H680 Q688,236 688,228 V148 Q688,140 696,140 H744" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+      <!-- A7 检测后端 -> 模型库 (加载权重) -->
+      <line x1="844" y1="176" x2="844" y2="224" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="850" y="190" width="48" height="14" rx="2" fill="#f5f5f5"/>
+      <text x="852" y="201" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" letter-spacing="0.04em">加载权重</text>
+
+      <!-- A8 检测服务 -> 运行产物 (难例落盘, 跨 A4 处 hop) -->
+      <path d="M616,284 H632 a8,8 0 0,1 16,0 H648 Q656,284 656,292 V372 Q656,380 664,380 H744" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <rect x="664" y="322" width="48" height="14" rx="2" fill="#f5f5f5"/>
+      <text x="668" y="333" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" letter-spacing="0.04em">难例落盘</text>
+
+      <!-- A9 批量 Worker -> 运行产物 (状态落盘/重启恢复) -->
+      <path d="M616,400 H624 Q632,400 632,408 V432 Q632,440 640,440 H804 Q812,440 812,432 V416" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+      <rect x="820" y="416" width="48" height="14" rx="2" fill="#f5f5f5"/>
+      <text x="822" y="427" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" letter-spacing="0.04em">状态落盘</text>
+
+      <!-- ============ NODES ============ -->
+      <!-- 调用方 (入口/外部) -->
+      <rect x="24" y="104" width="168" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="24" y="104" width="168" height="72" rx="6" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+      <text x="108" y="136" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">调用方</text>
+      <text x="108" y="156" fill="#4f5d75" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">业务系统 · curl</text>
+
+      <!-- 调试台 (入口/外部) -->
+      <rect x="24" y="224" width="168" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="24" y="224" width="168" height="72" rx="6" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+      <text x="108" y="256" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">调试台</text>
+      <text x="108" y="276" fill="#4f5d75" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">static/debug.html</text>
+
+      <!-- API 路由 -->
+      <rect x="288" y="104" width="328" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="288" y="104" width="328" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <rect x="296" y="110" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+      <text x="310" y="119" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.08em">API</text>
+      <text x="452" y="146" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">API 路由</text>
+      <text x="452" y="164" fill="#4f5d75" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">api/detect.py · api/debug.py</text>
+
+      <!-- 检测服务 (焦点) -->
+      <rect x="288" y="224" width="328" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="288" y="224" width="328" height="72" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+      <rect x="296" y="230" width="32" height="12" rx="2" fill="transparent" stroke="rgba(235,108,54,0.40)" stroke-width="0.8"/>
+      <text x="312" y="239" fill="rgba(235,108,54,0.80)" font-size="7" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.08em">SVC</text>
+      <text x="452" y="266" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">检测服务 · 推理流水线</text>
+      <text x="452" y="284" fill="#4f5d75" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">detector.py · 两阶段裁剪 · NMS · 关联 · 难例</text>
+
+      <!-- 批量 Worker -->
+      <rect x="288" y="344" width="328" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="288" y="344" width="328" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <rect x="296" y="350" width="32" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+      <text x="312" y="359" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.08em">JOB</text>
+      <text x="452" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">批量任务 Worker</text>
+      <text x="452" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">batch.py · fetcher.py · PARTIAL_SUCCESS</text>
+
+      <!-- 检测后端 -->
+      <rect x="744" y="104" width="200" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="744" y="104" width="200" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <rect x="752" y="110" width="52" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+      <text x="778" y="119" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.08em">ENGINE</text>
+      <text x="844" y="146" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">检测后端</text>
+      <text x="844" y="164" fill="#4f5d75" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">ultralytics · onnxruntime · mock</text>
+
+      <!-- 模型库 (焦点) -->
+      <rect x="744" y="224" width="200" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="744" y="224" width="200" height="72" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+      <rect x="752" y="230" width="44" height="12" rx="2" fill="transparent" stroke="rgba(235,108,54,0.40)" stroke-width="0.8"/>
+      <text x="774" y="239" fill="rgba(235,108,54,0.80)" font-size="7" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+      <text x="844" y="266" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">模型库</text>
+      <text x="844" y="284" fill="#4f5d75" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">models/*/weights · meta.json</text>
+
+      <!-- 运行产物 -->
+      <rect x="744" y="344" width="200" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="744" y="344" width="200" height="72" rx="6" fill="rgba(45,49,66,0.05)" stroke="#7a8399" stroke-width="1"/>
+      <rect x="752" y="350" width="40" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+      <text x="772" y="359" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.08em">DATA</text>
+      <text x="844" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">运行产物</text>
+      <text x="844" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">data/ 难例库 · 批量状态 · 日志</text>
+
+      <!-- ============ LEGEND ============ -->
+      <line x1="24" y1="488" x2="976" y2="488" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+      <text x="24" y="508" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">LEGEND</text>
+
+      <line x1="120" y1="505" x2="148" y2="505" stroke="#2e5aa8" stroke-width="1.2"/>
+      <text x="156" y="508" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">HTTP 调用</text>
+
+      <line x1="264" y1="505" x2="292" y2="505" stroke="#2e5aa8" stroke-width="1" stroke-dasharray="4,3"/>
+      <text x="300" y="508" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">调试通道（可关）</text>
+
+      <line x1="424" y1="505" x2="452" y2="505" stroke="#4f5d75" stroke-width="1.2"/>
+      <text x="460" y="508" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">内部调用</text>
+
+      <line x1="552" y1="505" x2="580" y2="505" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+      <text x="588" y="508" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">异步 / 落盘</text>
+
+      <rect x="696" y="499" width="28" height="12" rx="2" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+      <text x="732" y="508" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">焦点组件</text>
+
+      <rect x="816" y="499" width="28" height="12" rx="2" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+      <text x="852" y="508" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">入口 / 外部</text>
+    </svg>
+
+    <p class="aside">调试台还能经 /api/v1/debug/* 拉起 scripts/ 下的训练 · 评估 · 导出子进程（同时仅允许 1 个任务），产物写入 models/&lt;版本&gt;/weights/；生产部署请设 SUITCASE_DEBUG_PAGE_ENABLED=false 关闭整条调试通道。</p>
+  </div>
+</body>
+</html>

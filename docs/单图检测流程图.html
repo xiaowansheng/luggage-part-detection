@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>单图检测流程 · 行李箱部件识别系统</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;   /* white-smoke */
+      --color-ink:     #2d3142;   /* jet-black */
+      --color-muted:   #4f5d75;   /* blue-slate */
+      --color-accent:  #eb6c36;   /* atomic-tangerine */
+      --font-sans:     'Geist', 'Noto Sans SC', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif SC', serif;
+      --font-mono:     'Geist Mono', 'Noto Sans SC', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 900px; display: block; }
+
+    .aside {
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-size: 14px;
+      color: var(--color-muted);
+      margin-top: 1rem;
+      line-height: 1.6;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">FLOWCHART · POST /API/V1/DETECT</p>
+    <h1>单图检测流程</h1>
+
+    <svg viewBox="0 0 1000 816" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="luggage-flow-title luggage-flow-desc">
+      <title id="luggage-flow-title">单图检测接口流程图</title>
+      <desc id="luggage-flow-desc">单图检测接口的流程图：客户端上传后经大小、格式与解码校验，预处理后按两阶段开关分流为两阶段裁剪推理或全图推理，汇合后做 NMS 与坐标还原（可选部件关联与难例捕获），最终返回统一响应结构。</desc>
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+      <!-- ============ ARROWS ============ -->
+      <!-- 开始 -> 校验 -->
+      <line x1="400" y1="100" x2="400" y2="124" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+      <!-- 校验 -否-> 统一错误响应 -->
+      <line x1="560" y1="176" x2="640" y2="176" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="584" y="158" width="24" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="596" y="167" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">否</text>
+
+      <!-- 校验 -是-> 预处理 -->
+      <line x1="400" y1="228" x2="400" y2="248" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="372" y="228" width="20" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="388" y="238" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="end">是</text>
+
+      <!-- 预处理 -> 两阶段开关 -->
+      <line x1="400" y1="304" x2="400" y2="328" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+      <!-- 两阶段开关 -是-> 两阶段推理 (特色路径, coral) -->
+      <line x1="520" y1="380" x2="600" y2="380" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+      <rect x="536" y="362" width="24" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="548" y="371" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">是</text>
+
+      <!-- 两阶段开关 -否-> 全图推理 -->
+      <line x1="400" y1="432" x2="400" y2="452" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="372" y="432" width="20" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="388" y="442" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="end">否</text>
+
+      <!-- 两阶段推理 -> 汇合点 -->
+      <path d="M710,408 V536 Q710,544 702,544 H408" fill="none" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+
+      <!-- 全图推理 -> 汇合点 -->
+      <line x1="400" y1="508" x2="400" y2="540" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+      <!-- 汇合点 -> 后处理 -->
+      <line x1="400" y1="548" x2="400" y2="576" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+      <!-- 后处理 -> 返回 -->
+      <line x1="400" y1="648" x2="400" y2="668" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+      <!-- ============ NODES ============ -->
+      <!-- 开始 -->
+      <rect x="280" y="44" width="240" height="56" rx="20" fill="#f5f5f5"/>
+      <rect x="280" y="44" width="240" height="56" rx="20" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="400" y="68" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">客户端上传</text>
+      <text x="400" y="86" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">POST /api/v1/detect · multipart/Base64</text>
+
+      <!-- 校验判定 -->
+      <polygon points="400,124 560,176 400,228 240,176" fill="#f5f5f5"/>
+      <polygon points="400,124 560,176 400,228 240,176" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="400" y="181" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">校验通过?</text>
+      <text x="232" y="172" fill="#7a8399" font-size="8" font-family="'Geist Mono',monospace" text-anchor="end">≤20MB · JPEG/PNG</text>
+      <text x="232" y="188" fill="#7a8399" font-size="9" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="end">长边超限自动压缩</text>
+
+      <!-- 统一错误响应 (结束) -->
+      <rect x="640" y="148" width="192" height="56" rx="20" fill="#f5f5f5"/>
+      <rect x="640" y="148" width="192" height="56" rx="20" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="736" y="172" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">统一错误响应</text>
+      <text x="736" y="190" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">413 超限 · 415 格式 · 422 解码</text>
+
+      <!-- 预处理 -->
+      <rect x="300" y="248" width="200" height="56" rx="6" fill="#f5f5f5"/>
+      <rect x="300" y="248" width="200" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="400" y="272" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">预处理</text>
+      <text x="400" y="290" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">EXIF 方向 · letterbox 1280</text>
+
+      <!-- 两阶段开关判定 -->
+      <polygon points="400,328 520,380 400,432 280,380" fill="#f5f5f5"/>
+      <polygon points="400,328 520,380 400,432 280,380" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="400" y="385" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">两阶段开关?</text>
+
+      <!-- 两阶段推理 (焦点) -->
+      <rect x="600" y="352" width="220" height="56" rx="6" fill="#f5f5f5"/>
+      <rect x="600" y="352" width="220" height="56" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+      <text x="710" y="376" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">两阶段推理</text>
+      <text x="710" y="394" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">大目标→裁剪→小目标→逆映射</text>
+
+      <!-- 全图推理 -->
+      <rect x="300" y="452" width="200" height="56" rx="6" fill="#f5f5f5"/>
+      <rect x="300" y="452" width="200" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="400" y="476" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">全图推理</text>
+      <text x="400" y="494" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">auto 后端 · conf 0.25 · iou 0.7</text>
+
+      <!-- 汇合点 -->
+      <circle cx="400" cy="544" r="4" fill="#2d3142"/>
+
+      <!-- 后处理 -->
+      <rect x="300" y="576" width="200" height="72" rx="6" fill="#f5f5f5"/>
+      <rect x="300" y="576" width="200" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="400" y="600" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">后处理</text>
+      <text x="400" y="618" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">NMS · 置信度 · 坐标还原</text>
+      <text x="400" y="634" fill="#7a8399" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace" text-anchor="middle">可选: 关联 · 难例捕获</text>
+
+      <!-- 返回统一响应 (结束) -->
+      <rect x="280" y="668" width="240" height="56" rx="20" fill="#f5f5f5"/>
+      <rect x="280" y="668" width="240" height="56" rx="20" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="400" y="692" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist','Noto Sans SC',sans-serif" text-anchor="middle">返回统一响应</text>
+      <text x="400" y="710" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">{code,message,data} · detections[]</text>
+
+      <!-- ============ LEGEND ============ -->
+      <line x1="24" y1="768" x2="976" y2="768" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+      <text x="24" y="788" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">LEGEND</text>
+
+      <rect x="120" y="780" width="40" height="16" rx="8" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="172" y="791" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">起止</text>
+
+      <rect x="260" y="782" width="28" height="12" rx="4" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="300" y="791" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">处理步骤</text>
+
+      <polygon points="400,782 412,788 400,794 388,788" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="424" y="791" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">判定</text>
+
+      <circle cx="540" cy="788" r="4" fill="#2d3142"/>
+      <text x="556" y="791" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">汇合点</text>
+
+      <rect x="640" y="782" width="32" height="12" rx="2" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+      <text x="684" y="791" fill="#4f5d75" font-size="8" font-family="'Geist Mono','Noto Sans SC',monospace">特色路径</text>
+    </svg>
+
+    <p class="aside">两阶段模式的端到端耗时随裁剪框数量线性增长，P95 延迟目标仍以单阶段 1280 分辨率基线为准；批量任务（URL 引用异步拉取）与调试台参数覆盖推理另有独立链路，图中未展开。</p>
+  </div>
+</body>
+</html>
