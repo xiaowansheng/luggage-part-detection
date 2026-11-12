@@ -105,7 +105,9 @@ python -c "import sys; print(sys.executable)"
 
 ```bash
 # 用 python -m 调用，未激活环境时也能确保用的是 .venv 里的 uvicorn
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+# 本机调试绑 127.0.0.1；确需局域网访问才用 --host 0.0.0.0
+# （调试台无论绑哪个地址都仅限本机访问，见下文）
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 未找到模型文件时自动回退 **mock 后端**（确定性假检测），便于无权重时联调接口；
@@ -134,7 +136,10 @@ Swagger 文档：http://127.0.0.1:8000/docs
   进程继续占显存。
 
 调试台能读数据集图片、能拉起训练脚本，**生产部署请设 `SUITCASE_DEBUG_PAGE_ENABLED=false`**——关闭后
-`/debug` 与 `/api/v1/debug/*` 都不会注册。任务日志落在 `data/debug_jobs/<job_id>.log`（`data/` 不入库）。
+`/debug` 与 `/api/v1/debug/*` 都不会注册。此外调试接口默认**仅允许本机（回环）访问**，
+远程客户端一律 403（第二道防线：忘记关闭时即使绑到 0.0.0.0，远程也进不来；
+反向代理透传的 `X-Forwarded-For` 含远程地址时同样拒绝，代理不透传该头时请务必
+关闭调试台。确需远程使用设 `SUITCASE_DEBUG_ALLOW_REMOTE=true`）。任务日志落在 `data/debug_jobs/<job_id>.log`（`data/` 不入库）。
 
 ### 训练自己的模型
 
@@ -164,6 +169,9 @@ python scripts/export_model.py
 
 训练产物在 `models/suitcase-parts-v1/`；服务端 `auto` 后端会自动发现
 `models/*/weights/` 下的 `model.onnx` / `best.pt`（优先 ONNX，取最新版本）。
+重训同名实验时，`train.py` 会在训练与验证成功后清理上一轮的 `model.onnx`、
+meta 中的 onnx 记录与旧评估报告——避免服务端继续加载与新 `best.pt` 不对应的
+过期模型；训练中途失败则保留旧产物，线上仍可继续服务上一版。
 
 ## 接口
 
@@ -199,12 +207,13 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 
 | 状态码 | 场景 |
 | --- | --- |
-| 413 | 文件超过大小上限（默认 20 MB）或长边超限且未开启压缩 |
+| 413 | 文件超过大小上限（默认 20 MB）、长边超限且未开启压缩，或像素总数超过上限（默认 8,000 万，解码前拦截） |
 | 415 | 非 JPEG / PNG 格式 |
 | 422 | 图片解码失败 / 请求参数校验失败 |
 | 429 | 并发批量任务达到上限 |
 
-`data.detections[]` 字段：`suitcase_id`（部件-箱体关联占位，第一版恒为 0）、
+`data.detections[]` 字段：`suitcase_id`（部件归属：0 = 未启用关联（默认）；
+-1 = 无法判定，或 `luggage_tray` / `backpack` 等不参与关联的类别；1~N = 箱体编号）、
 `class_id` / `class_name`、`confidence`、`bbox = [x1, y1, x2, y2]`（原图像素坐标）。
 `data` 层级另有 `inference_time_ms`（纯模型推理耗时）与 `total_time_ms`（服务端
 整段处理耗时：校验、解码、预处理、推理、后处理与结果构建，对应设计文档 7.2
@@ -240,16 +249,19 @@ cp .env.example .env       # Windows cmd: copy .env.example .env
 | `SUITCASE_CLASSES_FILE` | `configs/classes.yaml` | 类别体系配置路径 |
 | `SUITCASE_MAX_UPLOAD_MB` | `20` | 单图大小上限 |
 | `SUITCASE_MAX_IMAGE_LONG_SIDE` | `6000` | 长边上限；超出按 `SUITCASE_DOWNSCALE_OVERSIZE` 压缩或拒绝 |
+| `SUITCASE_MAX_IMAGE_PIXELS` | `80000000` | 解码前像素总数上限（内存防护，超限直接 413；纯色 PNG 可用小体积声明巨大尺寸） |
 | `SUITCASE_DOWNSCALE_OVERSIZE` | `true` | 超长边时压缩（false 则 413 拒绝） |
 | `SUITCASE_MIN_IMAGE_LONG_SIDE` | `1280` | 长边建议下限，仅告警不拒绝（设计文档 7.2） |
 | `SUITCASE_BATCH_MAX_IMAGES` | `100` | 单次批量上限 |
 | `SUITCASE_BATCH_MAX_REQUEST_MB` | `50` | 批量请求体上限（V1.3 7.2：网关兜底的应用层校验，防误用文件直传） |
 | `SUITCASE_BATCH_LOCAL_DIR` | 空 | 批量接口允许引用的本地目录白名单（V1.3 7.1）；空 = 禁止本地路径引用（防任意文件读取） |
 | `SUITCASE_BATCH_FETCH_TIMEOUT_SECONDS` | `30` | Worker 拉取单张图片（http 引用）的超时 |
+| `SUITCASE_BATCH_URL_ALLOW_PRIVATE_IP` | `true` | 批量 http 引用允许环回/私网地址（内网对象存储用法）；链路本地/云元数据/组播/保留地址无论开关一律拒绝，重定向每跳同样检查；生产建议 `false` |
 | `SUITCASE_BATCH_MAX_ACTIVE_JOBS` | `4` | 并发批量任务上限（超出 429） |
 | `SUITCASE_JOB_TTL_SECONDS` | `86400` | 批量任务结果保留时长（V1.2 7.4：24 小时） |
 | `SUITCASE_BATCH_STATE_DIR` | `data/batch_jobs` | 批量任务状态落盘目录（重启恢复用） |
 | `SUITCASE_DEBUG_PAGE_ENABLED` | `true` | 调试台开关（`/debug` 与 `/api/v1/debug/*`）；生产环境设 `false` |
+| `SUITCASE_DEBUG_ALLOW_REMOTE` | `false` | 调试台本机限制的放行开关：默认仅回环客户端可访问（远程 403，代理透传的 `X-Forwarded-For` 同样检查）；确需远程才开 |
 | `SUITCASE_DEBUG_DATASET_DIR` | 空 | 调试页数据集根目录；空 = 用 `configs/train.yaml` 的 `dataset.root` |
 | `SUITCASE_DEBUG_JOB_DIR` | `data/debug_jobs` | 调试台脚本任务日志落盘目录 |
 | `SUITCASE_DEBUG_MAX_RUNNING_JOBS` | `1` | 同时运行的训练/评估/导出任务上限 |
@@ -259,7 +271,9 @@ cp .env.example .env       # Windows cmd: copy .env.example .env
 
 开启 `SUITCASE_ASSOCIATE=true` 后，检测结果按几何规则填充 `suitcase_id`：
 仅置信度 ≥ 0.5 的 `suitcase_body` 参与关联并按 x 从左到右编号 1~N；部件按
-中心点包含、交集 IoU、离散兜底三级规则归属；无法裁决输出 `-1`。关闭时恒为
+中心点包含、交集 IoU、离散兜底三级规则归属；无法裁决输出 `-1`。
+`luggage_tray` 与 `backpack` 是容器/独立物，**不参与部件归属**（V1.6 4.5：
+即使托盘包住箱体也不会被判给箱体），固定输出 `-1`。关闭时恒为
 `0`（第一版默认语义），接口无破坏性变更。
 
 ## 两阶段裁剪检测（V1.3 4.4，默认关闭）
@@ -306,7 +320,9 @@ YOLO26 是双检测头架构：one-to-many 与 one-to-one 两个头**训练时�
 
 ## 难例回流（V1.2 5.5，一期：捕获 + 落盘）
 
-推理服务内置难例触发捕获：置信度落在 [0.30, 0.50) 的边缘样本、
+推理服务内置难例触发捕获：置信度落在 [0.30, 0.50) 的边缘样本
+（窗口下限随 `SUITCASE_CONF_THRESHOLD` 自适应：不低于推理阈值，
+阈值 ≥ 0.50 时停用该触发器）、
 `fixed_handle` 与 `telescopic_handle` 框 IoU > 0.8、单个箱体内轮子数 > 8 等
 结构冲突。命中的原图与检测元数据（request_id、触发原因与涉及类别）按
 「触发原因 / 涉及类别」两级分桶写入难例库 `data/hard_examples/`，供人工
@@ -319,16 +335,24 @@ YOLO26 是双检测头架构：one-to-many 与 one-to-one 两个头**训练时�
 python -m pytest tests/ -q
 ```
 
-覆盖：图片校验（413/415/422、EXIF 方向、超长边压缩）、letterbox 坐标还原
+覆盖：图片校验（413/415/422、EXIF 方向、超长边压缩、解码前像素总数上限、
+极端长宽比兜底）、letterbox 坐标还原
 （往返一致性）、NMS、mock 检测器确定性、ONNX 后处理（手工构造 ONNX 模型端到端
-验证坐标/置信度/NMS）、两阶段裁剪检测（V1.3 4.4：职责解耦过滤、坐标逆映射、
-跨裁剪同类去重、mock 包装端到端）、部件-箱体关联规则（V1.2 4.5 各裁决分支）、
-难例触发捕获与两级分桶落盘、批量引用拉取（白名单内本地路径/file://、越界与
-逃逸拒绝、大小超限、http 下载失败）、API 单图（multipart 与 Base64 两种上传）
+验证坐标/置信度/NMS、通道按 meta 类别表名称映射）、权重发现优先级与后端/
+权重后缀不匹配的可操作报错、两阶段裁剪检测（V1.3 4.4：职责解耦过滤、坐标逆映射、
+跨裁剪同类去重、mock 包装端到端）、部件-箱体关联规则（V1.2 4.5 各裁决分支、
+luggage_tray / backpack 不参与归属）、难例触发捕获与两级分桶落盘（窗口随
+推理阈值自适应）、批量引用拉取（白名单内本地路径/file://、越界与
+逃逸拒绝、大小超限、http 下载失败、SSRF 地址策略/重定向校验/IPv4-mapped
+防绕过、有界读取）、单图/批量请求体 Content-Length 预检与 chunked 有界读取、
+API 单图（multipart 与 Base64 两种上传）
 与批量全流程（URL/路径 JSON 提交、请求体 413 兜底、逐图错误码、
-PARTIAL_SUCCESS、request_id 透传、并发 429、状态机大写枚举、重启后未完成
-任务置 FAILED）、调试台（页面自包含、数据集路径越界拒绝、参数覆盖不影响主检测器、
-检测器缓存命中、脚本任务启动/日志 cursor/停止进程树/并发上限）。
+PARTIAL_SUCCESS、request_id 透传与任务审计关联、并发 429、状态机大写枚举、重启后未完成
+任务置 FAILED）、脚本层（权重发现不被 ONNX 劫持、批次分组划分与新增图片告警、
+重训旧产物清理、评估前类别口径校验、导出数值比对匹配逻辑）、
+调试台（页面自包含、数据集路径越界拒绝、参数覆盖不影响主检测器、
+检测器缓存命中、脚本任务启动/日志 cursor/停止进程树/并发上限、
+仅本机访问限制）。
 
 ## 部署要点（对应设计文档第 8 节）
 
@@ -348,6 +372,15 @@ PARTIAL_SUCCESS、request_id 透传、并发 429、状态机大写枚举、重�
   服务重启后未完成任务统一置为 `FAILED`（原因：服务重启），已结束任务
   保留 24 小时后自动清理
 - 高吞吐低延迟：后续可按设计文档引入动态批处理、TensorRT 或任务队列
+- **单 worker 运行**：批量任务状态存于进程内存，`uvicorn --workers N` 下提交与轮询
+  命中不同 worker 会 404；多实例部署需先引入 Redis 等共享存储（设计文档 7.4
+  的任务队列阶段）
+- 批量 URL 拉取带 SSRF 防护：目标地址在下载前做策略检查（链路本地/云元数据/
+  组播/保留地址一律拒绝），重定向每一跳同样校验；环回与私网默认放行
+  （内网对象存储用法），生产收紧设 `SUITCASE_BATCH_URL_ALLOW_PRIVATE_IP=false`
+- 调试台双重防线：`SUITCASE_DEBUG_PAGE_ENABLED=false` 之外，调试接口默认仅允许
+  本机（回环）访问，远程客户端 403；反向代理透传的 `X-Forwarded-For` 含远程
+  地址时同样拒绝，确需远程才设 `SUITCASE_DEBUG_ALLOW_REMOTE=true`
 - POC 阶段无鉴权，生产化前需增加 API Key / 网关（设计文档 7.2）
 
 ## 数据合规提醒（设计文档 5.4）
