@@ -72,6 +72,103 @@ class TestDebugPage:
         assert client.get("/api/v1/debug/env").status_code == 404
 
 
+class TestLocalOnlyGuard:
+    """调试台本机限制：非回环客户端 403，开关可放行。"""
+
+    def _request(self, host: str, settings, headers=None):
+        from types import SimpleNamespace
+
+        from fastapi import Request
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": headers or [],
+            "query_string": b"",
+            "client": (host, 12345),
+            "app": SimpleNamespace(state=SimpleNamespace(settings=settings)),
+        }
+        return Request(scope)
+
+    def test_remote_client_forbidden(self):
+        from app.api.debug import _local_only
+        from app.config import Settings
+        from app.errors import ApiError
+
+        with pytest.raises(ApiError) as ei:
+            _local_only(self._request("10.0.0.5", Settings(debug_allow_remote=False)))
+        assert ei.value.status_code == 403
+        assert "仅允许本机" in ei.value.message
+
+    def test_loopback_and_testclient_allowed(self):
+        from app.api.debug import _local_only
+        from app.config import Settings
+
+        settings = Settings(debug_allow_remote=False)
+        for host in (
+            "127.0.0.1",
+            "::1",
+            "0:0:0:0:0:0:0:1",
+            "::ffff:127.0.0.1",
+            "testclient",
+        ):
+            _local_only(self._request(host, settings))
+
+    def test_forwarded_remote_forbidden(self):
+        """反向代理以回环连接时，X-Forwarded-For 里的远程客户端仍被拒绝。"""
+        from app.api.debug import _local_only
+        from app.config import Settings
+        from app.errors import ApiError
+
+        req = self._request(
+            "127.0.0.1",
+            Settings(debug_allow_remote=False),
+            headers=[(b"x-forwarded-for", b"203.0.113.9")],
+        )
+        with pytest.raises(ApiError) as ei:
+            _local_only(req)
+        assert ei.value.status_code == 403
+        assert "X-Forwarded-For" in ei.value.message
+
+    def test_forwarded_loopback_allowed(self):
+        from app.api.debug import _local_only
+        from app.config import Settings
+
+        req = self._request(
+            "127.0.0.1",
+            Settings(debug_allow_remote=False),
+            headers=[(b"x-forwarded-for", b"127.0.0.1, ::1")],
+        )
+        _local_only(req)
+
+    def test_allow_remote_flag_opens_access(self):
+        from app.api.debug import _local_only
+        from app.config import Settings
+
+        _local_only(self._request("10.0.0.5", Settings(debug_allow_remote=True)))
+        # 开关放行后不再检查 X-Forwarded-For
+        _local_only(
+            self._request(
+                "10.0.0.5",
+                Settings(debug_allow_remote=True),
+                headers=[(b"x-forwarded-for", b"203.0.113.9")],
+            )
+        )
+
+    def test_router_dependency_applied_to_remote_client(self, monkeypatch):
+        """验证 403 是路由级依赖生效，而不只是 _local_only 单测通过。"""
+        from fastapi.testclient import TestClient
+
+        _, app = build_client(monkeypatch)
+        remote = TestClient(app, client=("10.0.0.5", 12345))
+        with remote:
+            r = remote.get("/debug")
+            assert r.status_code == 403
+            assert r.json()["code"] == 403
+            assert remote.get("/api/v1/debug/env").status_code == 403
+
+
 class TestEnvAndDataset:
     def test_env(self, debug_client):
         client, _, _ = debug_client
@@ -227,7 +324,14 @@ class TestJobManager:
             assert data["exit_code"] == 0
             assert any("hello-1" in line for line in data["lines"])
             assert data["next_cursor"] == data["total_lines"]
-            assert (tmp_path / "jobs" / f"{job.job_id}.log").exists()
+            log_path = tmp_path / "jobs" / f"{job.job_id}.log"
+            assert log_path.exists()
+            # 下载端点走 FileResponse 流式返回，这里验证 manager 给出的是落盘文件
+            assert manager.log_file(job.job_id) == log_path
+            from app.errors import ApiError
+
+            with pytest.raises(ApiError):
+                manager.log_file("dbg-missing")
 
             # cursor 语义：取过的不再重复返回
             later = manager.get(job.job_id).to_dict(cursor=data["next_cursor"])

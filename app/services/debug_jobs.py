@@ -24,6 +24,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from app import errors
 from app.config import ROOT, Settings, resolve_path
@@ -239,6 +240,15 @@ class DebugJobManager:
             except Exception as exc:
                 logger.warning("读取任务日志失败 %s: %s", path, exc)
         return "\n".join(job.lines)
+
+    def log_file(self, job_id: str) -> Path | None:
+        """返回该任务落盘的日志文件路径（存在时），供接口层流式返回；
+        不存在时返回 None（调用方退回内存缓冲）。"""
+        with self._lock:
+            if job_id not in self._jobs:
+                raise errors.not_found(f"任务不存在: {job_id}")
+        path = self._job_dir / f"{job_id}.log"
+        return path if path.exists() else None
 
     def shutdown(self) -> None:
         """服务关闭时结束所有在跑任务，避免残留训练进程。"""

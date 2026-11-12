@@ -20,10 +20,11 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import mimetypes
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app import errors
@@ -33,10 +34,63 @@ from app.services import debug_env
 from app.services.debug_infer import DetectorOverrides, resolve_weights
 from app.services.detector import ok
 
-router = APIRouter(prefix="/api/v1/debug", tags=["debug"])
+
+def _is_local_host(host: str) -> bool:
+    """判断来源是否为本机：兼容 IPv6 全写、IPv4-mapped 与 TestClient 伪主机。"""
+    if host in ("", "localhost", "testclient"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return ip.is_loopback
+
+
+def _local_only(request: Request) -> None:
+    """调试台仅允许本机访问（非回环客户端一律 403）。
+
+    调试台能读数据集、拉起训练脚本，比业务接口敏感得多；生产设
+    SUITCASE_DEBUG_PAGE_ENABLED=false 是第一道防线，这里是第二道：
+    忘记关闭时服务即使绑到 0.0.0.0，远程也无法访问调试接口。
+    反向代理场景下 client.host 是代理地址（常为 127.0.0.1），此时再检查
+    X-Forwarded-For：出现非回环跳即拒绝。该头只用于「额外拒绝」，不用于
+    放行——直连远程伪造它仍会被 client.host 判定拦下；代理未透传该头时
+    无法区分，生产环境请务必关闭调试台。确需远程使用设
+    SUITCASE_DEBUG_ALLOW_REMOTE=true。
+    """
+    settings = request.app.state.settings
+    if settings.debug_allow_remote:
+        return
+    host = request.client.host if request.client else ""
+    if not _is_local_host(host):
+        raise errors.forbidden(
+            f"调试台仅允许本机访问（客户端 {host}）；确需远程使用请设 "
+            "SUITCASE_DEBUG_ALLOW_REMOTE=true"
+        )
+    forwarded = [
+        part.strip()
+        for part in request.headers.get("x-forwarded-for", "").split(",")
+        if part.strip()
+    ]
+    remote = [h for h in forwarded if not _is_local_host(h)]
+    if remote:
+        raise errors.forbidden(
+            f"调试台仅允许本机访问（X-Forwarded-For 含远程客户端 {remote[0]}）；"
+            "确需远程使用请设 SUITCASE_DEBUG_ALLOW_REMOTE=true"
+        )
+
+
+router = APIRouter(
+    prefix="/api/v1/debug", tags=["debug"], dependencies=[Depends(_local_only)]
+)
 
 # 调试页本身（不进 OpenAPI 文档，避免和业务接口混在一起）
-page_router = APIRouter(include_in_schema=False)
+page_router = APIRouter(
+    include_in_schema=False, dependencies=[Depends(_local_only)]
+)
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -274,7 +328,17 @@ def stop_task(request: Request, job_id: str):
 
 @router.get("/tasks/{job_id}/log", summary="下载任务完整日志")
 def download_task_log(request: Request, job_id: str):
-    text = _jobs(request).log_text(job_id)
+    manager = _jobs(request)
+    # 优先流式返回落盘文件：长训练日志可达数百 MB，不应整段读进内存
+    path = manager.log_file(job_id)
+    if path is not None:
+        return FileResponse(
+            path,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{job_id}.log"'},
+        )
+    # 兜底：落盘文件缺失（如日志目录不可写）时返回内存缓冲
+    text = manager.log_text(job_id)
     return Response(
         content=text,
         media_type="text/plain; charset=utf-8",

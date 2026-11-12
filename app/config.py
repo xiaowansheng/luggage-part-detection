@@ -88,8 +88,12 @@ class Settings(BaseSettings):
 
     # ---- 调试台（本地开发工具，非对外业务能力）----
     # 调试页可浏览数据集图片、用任意阈值试跑推理，还能触发训练/评估/导出脚本；
-    # 当前阶段接口无鉴权（设计文档 7.2），生产部署务必设 false
+    # 当前阶段接口无鉴权（设计文档 7.2），生产部署务必设 false。
+    # 另有本机限制兜底：非回环客户端访问调试接口一律 403（见 app/api/debug.py），
+    # 反向代理透传的 X-Forwarded-For 含远程地址时同样拒绝；
+    # 确需远程使用才设 SUITCASE_DEBUG_ALLOW_REMOTE=true
     debug_page_enabled: bool = True
+    debug_allow_remote: bool = False
     # 调试页数据集根目录；空 = 读 configs/train.yaml 的 dataset.root（缺省 datasets）
     debug_dataset_dir: str = ""
     # 脚本任务日志落盘目录（data/ 不入库，仅用于事后排查）
