@@ -6,6 +6,9 @@ import base64
 import json
 import time
 
+import pytest
+
+from app.errors import ApiError
 from tests.conftest import build_client, make_batch_images
 
 
@@ -194,6 +197,61 @@ class TestDetectBase64:
         assert r.json()["code"] == 400
 
 
+class TestContentLengthGuard:
+    """单图接口的 Content-Length 预检：超大请求体在读入内存/临时盘之前拒绝。"""
+
+    def test_over_limit_raises_413(self):
+        from app.api.detect import _content_length_guard
+        from app.errors import ApiError
+
+        with pytest.raises(ApiError) as e:
+            _content_length_guard("999999999", 1000, "请求体超限")
+        assert e.value.status_code == 413
+        assert e.value.message == "请求体超限"
+
+    def test_none_invalid_or_small_pass(self):
+        from app.api.detect import _content_length_guard
+
+        # 无 Content-Length（chunked）或非法值：交给读完后的精确校验兜底
+        _content_length_guard(None, 1000, "x")
+        _content_length_guard("abc", 1000, "x")
+        _content_length_guard("100", 1000, "x")
+
+    def test_chunked_body_read_is_bounded(self):
+        """无 Content-Length 时也按 limit 截断读取，不会整段读进内存。"""
+        import asyncio
+
+        from app.api.detect import _read_body_limited
+
+        class FakeRequest:
+            async def stream(self):
+                yield b"12345"
+                yield b"67890"
+
+        with pytest.raises(ApiError) as e:
+            asyncio.run(_read_body_limited(FakeRequest(), 8, "请求体超限"))
+        assert e.value.status_code == 413
+
+        body = asyncio.run(_read_body_limited(FakeRequest(), 10, "请求体超限"))
+        assert body == b"1234567890"
+
+    def test_upload_read_is_bounded(self):
+        """multipart 文件也只读到 max+1 字节，超限不再整段读入内存。"""
+        import asyncio
+        import io
+        from types import SimpleNamespace
+
+        from starlette.datastructures import UploadFile
+
+        from app.api.detect import _read_upload
+
+        upload = UploadFile(file=io.BytesIO(b"x" * 100), filename="big.jpg", size=100)
+        settings = SimpleNamespace(max_upload_bytes=50, max_upload_mb=50 / 1024 / 1024)
+        with pytest.raises(ApiError) as e:
+            asyncio.run(_read_upload(upload, settings))
+        assert e.value.status_code == 413
+
+
 class TestDetectBatch:
     """V1.3 7.1：批量接口仅接收图片 URL / 路径引用列表（JSON），Worker 异步拉取。"""
 
@@ -292,6 +350,20 @@ class TestDetectBatch:
             r = c.post("/api/v1/detect/batch", json={"images": big_refs})
         assert r.status_code == 413
         assert r.json()["code"] == 413
+
+    def test_request_id_stored_on_job(self, monkeypatch, tmp_path):
+        """批量任务记录提交请求的 request_id（设计文档 7.4：审计关联）。"""
+        refs = make_batch_images(tmp_path / "imgs", n_good=1, with_bad=False)
+        c, _ = build_client(monkeypatch, batch_local_dir=str(tmp_path / "imgs"))
+        with c:
+            r = c.post(
+                "/api/v1/detect/batch",
+                json={"images": refs},
+                headers={"X-Request-ID": "req-batch-trace-001"},
+            )
+            assert r.headers["X-Request-ID"] == "req-batch-trace-001"
+            done = _wait_done(c, r.json()["data"]["job_id"])
+        assert done["request_id"] == "req-batch-trace-001"
 
     def test_job_not_found(self, client):
         r = client.get("/api/v1/detect/batch/job-nonexistent")

@@ -1,10 +1,12 @@
 """FastAPI 应用入口。
 
-启动：uvicorn app.main:app --host 0.0.0.0 --port 8000
+启动：uvicorn app.main:app --host 127.0.0.1 --port 8000
+（确需局域网访问才绑 0.0.0.0；调试台另有仅本机访问限制）
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
@@ -34,6 +36,19 @@ def _setup_logging(level: str) -> None:
     )
 
 
+async def _batch_purge_loop(app_: FastAPI) -> None:
+    """后台周期任务：每小时清理一次过期的已结束批量任务。"""
+    while True:
+        await asyncio.sleep(3600.0)
+        manager: BatchJobManager | None = getattr(app_.state, "batch_manager", None)
+        if manager is None:
+            continue
+        try:
+            await manager.purge_expired()
+        except Exception:
+            logger.warning("批量任务过期清理失败", exc_info=True)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     _setup_logging(settings.log_level)
@@ -43,11 +58,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app_: FastAPI):
-        yield
-        # 关闭时结束调试台拉起的训练/评估子进程，避免残留进程继续占显存
-        jobs: DebugJobManager | None = getattr(app_.state, "debug_jobs", None)
-        if jobs is not None:
-            jobs.shutdown()
+        # 周期清理过期批量任务（默认每小时一次）：不再依赖新请求触发，
+        # 长期无提交时过期任务也能正常回收
+        purge_task = asyncio.create_task(_batch_purge_loop(app_))
+        try:
+            yield
+        finally:
+            # 放在 finally：启动/运行期异常也照常回收资源
+            purge_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await purge_task
+            # 关闭时结束调试台拉起的训练/评估子进程，避免残留进程继续占显存
+            jobs: DebugJobManager | None = getattr(app_.state, "debug_jobs", None)
+            if jobs is not None:
+                jobs.shutdown()
 
     app = FastAPI(
         title="行李箱部件识别服务",

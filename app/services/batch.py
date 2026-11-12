@@ -17,7 +17,10 @@ Worker 流程异步拉取（app/services/fetcher.py）后解码推理。
 任务状态落盘到 batch_state_dir（每张图片处理后写一次 JSON）：
 - 服务重启后，未完成（PENDING/PROCESSING）的任务统一置为 FAILED，
   失败原因为「服务重启」，客户端凭 job_id 重提；
-- 已结束任务保留 job_ttl_seconds（默认 24 小时）后自动清理。
+- 已结束任务保留 job_ttl_seconds（默认 24 小时）后自动清理；
+- **单进程假设**：任务状态存于进程内存，``uvicorn --workers N`` 下提交与轮询
+  命中不同 worker 会 404；多实例部署需先引入 Redis 等共享存储（设计文档 7.4
+  的任务队列阶段），当前请保持单 worker 运行。
 """
 from __future__ import annotations
 
@@ -66,6 +69,8 @@ def check_batch_limit(count: int, settings: Settings) -> None:
 class BatchJob:
     job_id: str
     accepted: int
+    # 提交请求的 request_id（设计文档 7.4：job_id 与 request_id 关联留存供审计）
+    request_id: str | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     status: str = STATUS_PENDING
@@ -81,6 +86,7 @@ class BatchJob:
         return {
             "job_id": self.job_id,
             "status": self.status,
+            "request_id": self.request_id,
             "accepted": self.accepted,
             "progress": {
                 "total": self.total,
@@ -96,7 +102,7 @@ class BatchJob:
             ),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-            "results": self.results if finished else None,
+            "results": list(self.results) if finished else None,  # 快照：不与写入协程共享活引用
             "error": self.error,
         }
 
@@ -186,7 +192,7 @@ class BatchJobManager:
 
     # -- 对外接口 ---------------------------------------------------------
 
-    async def submit(self, refs: list[str]) -> str:
+    async def submit(self, refs: list[str], request_id: str | None = None) -> str:
         """提交批量任务，返回 job_id。refs 为图片引用（URL / 白名单内路径）列表。"""
         check_batch_limit(len(refs), self._settings)
         for ref in refs:
@@ -199,14 +205,19 @@ class BatchJobManager:
                     f"并发批量任务已达上限 {self._settings.batch_max_active_jobs}，请稍后重试"
                 )
             job_id = f"job-{secrets.token_hex(8)}"
-            job = BatchJob(job_id=job_id, accepted=len(refs), total=len(refs))
+            job = BatchJob(
+                job_id=job_id, accepted=len(refs), total=len(refs), request_id=request_id
+            )
             self._jobs[job_id] = job
             self._persist(job)
 
         task = asyncio.create_task(self._run(job, refs))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        logger.info("批量任务已提交 job=%s images=%d", job_id, len(refs))
+        logger.info(
+            "批量任务已提交 job=%s images=%d request_id=%s",
+            job_id, len(refs), request_id or "-",
+        )
         return job_id
 
     async def _run_one(self, filename: str, image_bytes: bytes) -> dict:
@@ -215,10 +226,15 @@ class BatchJobManager:
                 return await asyncio.to_thread(self._runner, filename, image_bytes)
         return await asyncio.to_thread(self._runner, filename, image_bytes)
 
+    async def _persist_async(self, job: BatchJob) -> None:
+        """落盘放线程池：协程内同步写盘会阻塞事件循环，拖慢同时段所有请求；
+        每图全量重写的 IO 也在后台线程消化。"""
+        await asyncio.to_thread(self._persist, job)
+
     async def _run(self, job: BatchJob, refs: list[str]) -> None:
         job.status = STATUS_PROCESSING
         job.updated_at = time.time()
-        self._persist(job)
+        await self._persist_async(job)
         try:
             for ref in refs:
                 result: dict
@@ -242,8 +258,8 @@ class BatchJobManager:
                     }
                     job.failed += 1
                     logger.warning(
-                        "批量任务 job=%s 图片 %s 处理失败(%s): %s",
-                        job.job_id, ref, exc.code, exc.message,
+                        "批量任务 job=%s request_id=%s 图片 %s 处理失败(%s): %s",
+                        job.job_id, job.request_id or "-", ref, exc.code, exc.message,
                     )
                 except Exception as exc:
                     message = str(exc) or exc.__class__.__name__
@@ -255,28 +271,39 @@ class BatchJobManager:
                     }
                     job.failed += 1
                     logger.warning(
-                        "批量任务 job=%s 图片 %s 处理失败: %s", job.job_id, ref, message
+                        "批量任务 job=%s request_id=%s 图片 %s 处理失败: %s",
+                        job.job_id, job.request_id or "-", ref, message,
                     )
                 job.results.append(result)
                 job.processed += 1
                 job.updated_at = time.time()
-                self._persist(job)
+                await self._persist_async(job)
         except Exception as exc:  # 任务级异常（如运行器本身崩溃）
             job.status = STATUS_FAILED
             job.error = str(exc) or exc.__class__.__name__
             job.updated_at = time.time()
-            self._persist(job)
+            await self._persist_async(job)
             logger.exception("批量任务异常终止 job=%s", job.job_id)
             return
         # 部分成功语义（V1.3 7.4）：有失败图片时任务进入 PARTIAL_SUCCESS，
         # 已成功图片的推理结果保留，避免前序算力作废
         job.status = STATUS_SUCCESS if job.failed == 0 else STATUS_PARTIAL_SUCCESS
         job.updated_at = time.time()
-        self._persist(job)
+        await self._persist_async(job)
         logger.info(
-            "批量任务完成 job=%s status=%s ok=%d failed=%d",
-            job.job_id, job.status, job.succeeded, job.failed,
+            "批量任务完成 job=%s request_id=%s status=%s ok=%d failed=%d",
+            job.job_id, job.request_id or "-", job.status, job.succeeded, job.failed,
         )
 
     def get(self, job_id: str) -> BatchJob | None:
         return self._jobs.get(job_id)
+
+    async def purge_expired(self) -> int:
+        """清理过期任务（供 lifespan 周期调用），返回剩余任务数。
+
+        此前清理只在新 submit 时触发：长期无提交时，过期任务（含重启恢复
+        载入的）会一直滞留内存与 batch_state_dir。
+        """
+        async with self._lock:
+            self._purge_expired_locked()
+            return len(self._jobs)

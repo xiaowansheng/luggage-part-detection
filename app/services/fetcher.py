@@ -6,6 +6,10 @@
 
 支持的引用形式：
 - ``http://`` / ``https://`` ：流式下载，超过单图大小上限（413）即中止；
+  SSRF 防护：下载前对目标主机解析出的全部 IP 做地址策略检查，
+  重定向的每一跳同样检查（链路本地/云元数据/组播/保留地址一律拒绝；
+  环回与私网地址默认放行——内网对象存储是文档化用法，
+  生产可用 ``SUITCASE_BATCH_URL_ALLOW_PRIVATE_IP=false`` 收紧）；
 - 本地路径或 ``file://`` URL ：必须位于 ``SUITCASE_BATCH_LOCAL_DIR``
   白名单目录内（防任意文件读取），空配置时禁止一切本地路径引用。
 
@@ -14,8 +18,10 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
+import socket
 import urllib.request
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -31,26 +37,103 @@ _DRIVE_PREFIX = re.compile(r"^/([A-Za-z]:[\\/])")
 _DOWNLOAD_CHUNK = 64 * 1024
 
 
+def _ip_blocked(ip_text: str, allow_private: bool) -> bool:
+    """地址策略：链路本地（含云元数据 169.254.169.254）/组播/保留/未指定地址
+    无论开关一律拒绝；环回与私网地址由 allow_private 决定（生产收紧时拒绝）。"""
+    try:
+        ip = ipaddress.ip_address(ip_text)
+    except ValueError:
+        return True  # 解析不出来的一律拒绝
+    # IPv4-mapped IPv6（如 ::ffff:127.0.0.1）按内嵌 IPv4 判定，防绕过
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if ip.is_loopback:
+        # 环回由开关决定（本机 minio 等用法）；IPv6 的 ::/8 保留池含环回，
+        # 必须先于 is_reserved 判定，否则 ::1 会被误归入「一律拒绝」
+        return not allow_private
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+        return True
+    if allow_private:
+        return False
+    return not ip.is_global
+
+
+def _assert_ref_host_allowed(url: str, settings: Settings) -> None:
+    """校验 http(s) 引用目标：DNS 解析后对全部地址做策略检查，任一命中即拒。
+
+    重定向的每一跳也走这里，因此同时限制协议只能 http(s)：否则 302 跳到
+    file:// / ftp:// 等协议会绕过地址策略或读取本机文件。
+
+    注：校验与 urlopen 各自解析一次 DNS，理论上存在 rebinding 窗口；
+    内网 POC 场景可接受，收紧模式下建议再加出口防火墙作为纵深防线。
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise errors.bad_request(
+            f"图片引用仅支持 http/https（重定向目标不允许 {parsed.scheme or '无协议'}）: {url}"
+        )
+    host = parsed.hostname or ""
+    if not host:
+        raise errors.bad_request(f"图片引用缺少主机名: {url}")
+    try:
+        addrinfos = socket.getaddrinfo(host, None)
+    except OSError as exc:
+        raise errors.bad_request(f"图片引用主机无法解析: {host} ({exc})") from exc
+    allow_private = settings.batch_url_allow_private_ip
+    blocked = sorted(
+        {
+            info[4][0]
+            for info in addrinfos
+            if _ip_blocked(info[4][0], allow_private)
+        }
+    )
+    if blocked:
+        hint = (
+            "链路本地/云元数据/组播/保留地址无论开关一律拒绝"
+            if allow_private
+            else "内网对象存储请保持 SUITCASE_BATCH_URL_ALLOW_PRIVATE_IP=true（默认）"
+        )
+        raise errors.bad_request(
+            f"不允许的图片引用目标地址（环回/保留/私网被拒）: {host} -> {blocked}；{hint}"
+        )
+
+
+class _RedirectGuard(urllib.request.HTTPRedirectHandler):
+    """重定向每一跳都过同一套地址策略，防止 302 跳到内网/元数据目标。"""
+
+    def __init__(self, settings: Settings):
+        super().__init__()
+        self._settings = settings
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _assert_ref_host_allowed(newurl, self._settings)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_image(ref: str, settings: Settings) -> tuple[str, bytes]:
     """把图片引用（URL / 内网路径）拉取为 (filename, image_bytes)；失败抛 ApiError。"""
     ref = (ref or "").strip()
     if not ref:
         raise errors.bad_request("图片引用为空")
-    if ref.startswith(("http://", "https://")):
+    if urlparse(ref).scheme.lower() in ("http", "https"):
         return _fetch_http(ref, settings)
     return _fetch_local(ref, settings)
 
 
 def _fetch_http(ref: str, settings: Settings) -> tuple[str, bytes]:
-    """流式下载 http(s) 引用；下载失败/超时 -> 400，超大小上限 -> 413。"""
+    """流式下载 http(s) 引用；下载失败/超时 -> 400，超大小上限 -> 413。
+
+    下载前校验目标地址策略（SSRF 防护），重定向的每一跳同样校验。
+    """
     chunks: list[bytes] = []
     try:
+        _assert_ref_host_allowed(ref, settings)
         req = urllib.request.Request(
             ref, headers={"User-Agent": "suitcase-parts-worker/1.0"}
         )
-        with urllib.request.urlopen(
-            req, timeout=settings.batch_fetch_timeout_seconds
-        ) as resp:
+        opener = urllib.request.build_opener(_RedirectGuard(settings))
+        with opener.open(req, timeout=settings.batch_fetch_timeout_seconds) as resp:
             size = 0
             while True:
                 chunk = resp.read(_DOWNLOAD_CHUNK)
@@ -99,12 +182,17 @@ def _fetch_local(ref: str, settings: Settings) -> tuple[str, bytes]:
     if not path.is_file():
         raise errors.bad_request(f"图片文件不存在: {ref}")
 
-    size = path.stat().st_size
-    if size == 0:
+    # 有界读取代替「先 stat 后 read」：检查与读取之间文件被替换/增长时，
+    # stat 的大小限制会被绕过；一次最多读 max+1 字节，读超即拒（TOCTOU 收口）
+    try:
+        with path.open("rb") as fh:
+            data = fh.read(settings.max_upload_bytes + 1)
+    except OSError as exc:
+        raise errors.bad_request(f"图片文件读取失败: {ref} ({exc})") from exc
+    if not data:
         raise errors.bad_request(f"图片文件为空: {ref}")
-    if size > settings.max_upload_bytes:
+    if len(data) > settings.max_upload_bytes:
         raise errors.file_too_large(
-            f"图片 {path.name} 大小 {size / 1024 / 1024:.2f} MB "
-            f"超过上限 {settings.max_upload_mb:.1f} MB"
+            f"图片 {path.name} 大小超过上限 {settings.max_upload_mb:.1f} MB"
         )
-    return path.name, path.read_bytes()
+    return path.name, data

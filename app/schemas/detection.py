@@ -8,7 +8,12 @@ from pydantic import BaseModel, Field
 
 class Detection(BaseModel):
     suitcase_id: int = Field(
-        default=0, description="归属行李箱实例；第一版不关联，统一为 0（占位字段）"
+        default=0,
+        description=(
+            "归属行李箱实例：0 = 未启用关联（默认，SUITCASE_ASSOCIATE=false）；"
+            "-1 = 无法判定归属，或 luggage_tray / backpack 等不参与关联的类别；"
+            "1~N = 按 x 从左到右排序的第 N 个 suitcase_body 实例（设计文档 4.5）"
+        ),
     )
     class_id: int = Field(description="类别 ID，对应 configs/classes.yaml")
     class_name: str = Field(description="类别英文名")
@@ -97,6 +102,8 @@ class BatchJobSummary(BaseModel):
 class BatchJobData(BaseModel):
     job_id: str
     status: BatchStatus
+    # 提交请求的 request_id（设计文档 7.4：job_id 与 request_id 关联留存供审计）
+    request_id: Optional[str] = None
     accepted: int
     progress: BatchJobProgress
     summary: Optional[BatchJobSummary] = Field(

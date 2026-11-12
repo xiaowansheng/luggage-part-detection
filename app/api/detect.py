@@ -99,22 +99,59 @@ def _get_batch_manager(request: Request) -> BatchJobManager:
 
 
 async def _read_upload(file: UploadFile, settings) -> bytes:
-    data = await file.read()
+    # 有界读取：最多读 max+1 字节。multipart 已由 Starlette 落临时盘，这里不
+    # 再把超大文件一次性读进内存（无 Content-Length 的 chunked 请求同样受益）
+    data = await file.read(settings.max_upload_bytes + 1)
     if not data:
         raise errors.bad_request(f"上传文件为空: {file.filename}")
     if len(data) > settings.max_upload_bytes:
         raise errors.file_too_large(
-            f"图片 {file.filename} 大小 {len(data) / 1024 / 1024:.2f} MB "
-            f"超过上限 {settings.max_upload_mb:.1f} MB"
+            f"图片 {file.filename} 大小超过上限 {settings.max_upload_mb:.1f} MB"
         )
     return data
 
 
+def _content_length_guard(header: str | None, limit: int, message: str) -> None:
+    """请求体 Content-Length 预检：超大请求在读入内存/临时盘之前拒绝（413）。
+
+    与批量接口同一思路（V1.3 7.2：网关第一道防线，应用层兜底）：
+    无 Content-Length（chunked）或非法值时交由读完后的精确校验兜底。
+    """
+    if not header:
+        return
+    try:
+        length = int(header)
+    except ValueError:
+        return
+    if length > limit:
+        raise errors.file_too_large(message)
+
+
+async def _read_body_limited(request: Request, limit: int, message: str) -> bytes:
+    """有界读取请求体：没有 Content-Length（chunked）时也保证内存不超过 limit。"""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise errors.file_too_large(message)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _read_image_body(request: Request, settings) -> bytes:
-    """按 Content-Type 分发读取单图：multipart 文件流或 JSON Base64（V1.3 7.1）。"""
-    content_type = request.headers.get("content-type", "")
+    """按 Content-Type 分发读取单图：multipart 文件流或 JSON Base64（V1.3 7.1）。
+
+    读取前先做 Content-Length 预检，超大请求体不应读完后才拒绝；无 Content-Length
+    的 chunked 请求再由有界读取兜底（预检阈值留足余量，精确上限由后续校验把握）。
+    """
+    content_type = request.headers.get("content-type", "").lower()
     if content_type.startswith("application/json"):
-        body = await request.body()
+        # base64 膨胀约 4/3，另留 JSON 包装余量
+        limit = int(settings.max_upload_bytes * 4 / 3) + 65_536
+        message = f"请求体超过大小上限（单图 {settings.max_upload_mb:.0f} MB，base64 计）"
+        _content_length_guard(request.headers.get("content-length"), limit, message)
+        body = await _read_body_limited(request, limit, message)
         try:
             payload = DetectBase64Request.model_validate_json(body)
             image_bytes = base64.b64decode(payload.image_base64, validate=True)
@@ -132,6 +169,11 @@ async def _read_image_body(request: Request, settings) -> bytes:
             )
         return image_bytes
 
+    _content_length_guard(
+        request.headers.get("content-length"),
+        settings.max_upload_bytes + 2 * 1024 * 1024,
+        f"请求体超过大小上限（单图 {settings.max_upload_mb:.0f} MB，含表单开销）",
+    )
     form = await request.form()
     upload = form.get("file")
     if not isinstance(upload, UploadFile):
@@ -181,21 +223,17 @@ async def detect_batch(request: Request):
     settings = request.app.state.settings
 
     # 请求体大小兜底校验（V1.3 7.2：网关为第一道防线，应用层再校验一次；
-    # 先看 Content-Length 快速拒绝，再按实际 body 长度兜底）
+    # 先看 Content-Length 快速拒绝，再按有界流式读取兜底 chunked 请求）
+    limit = settings.batch_max_request_bytes
+    message = f"批量请求体超过上限 {settings.batch_max_request_mb:.0f} MB"
     content_length = request.headers.get("content-length")
     if content_length:
         try:
-            if int(content_length) > settings.batch_max_request_bytes:
-                raise errors.file_too_large(
-                    f"批量请求体超过上限 {settings.batch_max_request_mb:.0f} MB"
-                )
+            if int(content_length) > limit:
+                raise errors.file_too_large(message)
         except ValueError:
-            pass  # 非法 Content-Length 交给实际 body 校验兜底
-    body = await request.body()
-    if len(body) > settings.batch_max_request_bytes:
-        raise errors.file_too_large(
-            f"批量请求体超过上限 {settings.batch_max_request_mb:.0f} MB"
-        )
+            pass  # 非法 Content-Length 交给有界读取兜底
+    body = await _read_body_limited(request, limit, message)
 
     try:
         payload = BatchSubmitRequest.model_validate_json(body)
@@ -205,7 +243,9 @@ async def detect_batch(request: Request):
     check_batch_limit(len(refs), settings)  # 数量快速校验，避免无谓建任务
 
     manager = _get_batch_manager(request)
-    job_id = await manager.submit(refs)
+    job_id = await manager.submit(
+        refs, request_id=getattr(request.state, "request_id", None)
+    )
     data = BatchSubmitData(
         job_id=job_id,
         status="PENDING",

@@ -41,3 +41,8 @@ def invalid_request(message: str) -> ApiError:
 
 def not_found(message: str) -> ApiError:
     return ApiError(404, message)
+
+
+def forbidden(message: str) -> ApiError:
+    """已认证但无权访问（403，调试台本机限制等场景）。"""
+    return ApiError(403, message)

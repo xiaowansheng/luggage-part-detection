@@ -73,6 +73,10 @@ class Settings(BaseSettings):
     batch_max_request_mb: float = 50.0
     # Worker 拉取单张图片（http 引用）的超时秒数
     batch_fetch_timeout_seconds: float = 30.0
+    # 批量 http(s) 引用允许解析到环回/私网地址（内网对象存储是文档化用法）；
+    # 链路本地（含云元数据 169.254.169.254）/组播/保留地址无论开关一律拒绝。
+    # 生产建议设 false：环回与私网目标一律拒绝（SSRF 防护），重定向每跳同样检查
+    batch_url_allow_private_ip: bool = True
     # 允许批量引用的本地目录白名单（V1.3 7.1：仅接收对象存储 URL / 内网共享路径）；
     # 空 = 禁止本地路径引用（防任意文件读取）
     batch_local_dir: str = ""
