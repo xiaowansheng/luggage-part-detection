@@ -24,10 +24,12 @@
 #   - 追加方式为表尾顺序增补（id 5、6），既有 0~4 的 id 与语义不变，
 #     按 V1.5 标注的存量数据可直接使用，无需重映射；但 nc 由 5 变 7，
 #     按 5 类训练的权重不可继续服务，必须重训；
+#   - V1.6.1（2026-10-28）：id 5 的 name 由 luggage_frame 更名为 luggage_tray
+#     （中文名同步改为「行李托盘」），id 与标注文件不受影响；
 #   - 这两类与 suitcase_body 是"载体/包体 vs 硬壳箱体"的互补关系，
 #     判定边界见各自 note 与设计文档 5.3；
 #   - id 3 的 name 由 wheel 更名为 suitcase_wheel（中文名同步改为"行李箱轮子"）：
-#     行李框、周转筐、推车都有轮子，裸名 wheel 无法消歧；telescopic_handle /
+#     行李托盘、周转筐、推车都有轮子，裸名 wheel 无法消歧；telescopic_handle /
 #     fixed_handle / luggage_tag 本身唯一，不加前缀。id 与标注文件不受影响。
 
 version: suitcase-parts-classes-v4
@@ -69,7 +71,7 @@ classes:
     color: [255, 193, 7]
     stage: 2
     first_batch: true
-    note: 仅指行李箱（suitcase_body）上的轮子，行李框、周转筐等载体自带的脚轮/滚轮不标本类。默认一个可见轮子一个框；因距离、遮挡无法区分个体时对可见轮组整体标一个框；不把不同行李箱的轮子合并到一个框。
+    note: 仅指行李箱（suitcase_body）上的轮子，行李托盘、周转筐等载体自带的脚轮/滚轮不标本类。默认一个可见轮子一个框；因距离、遮挡无法区分个体时对可见轮组整体标一个框；不把不同行李箱的轮子合并到一个框。
   - id: 4
     name: luggage_tag
     cn_name: 行李标签
@@ -80,7 +82,7 @@ classes:
     note: 行李标签、行李牌；即使遮挡箱体也作为独立目标标注，与其他部件交叠时分别标注、允许框重叠。
   - id: 5
     name: luggage_tray
-    cn_name: 行李框
+    cn_name: 行李托盘
     group: 场景载体
     color: [108, 117, 125]
     stage: 1
@@ -93,4 +95,4 @@ classes:
     color: [111, 66, 193]
     stage: 1
     first_batch: true
-    note: 软质包体整体外轮廓；双肩包、旅行背包、手提软包、旅行袋统一标本类，不按款式细分。判定看有无硬壳与拉杆轮：带硬壳箱体或拉杆/轮子的拉杆箱标 suitcase_body，其余软包标本类。软包上的提手、肩带、织带作为包体一部分不单独标注（不标 fixed_handle）；软包通常不带箱体部件，不为其推断 telescopic_handle、suitcase_wheel、fixed_handle。软包可单独出现在行李框内，也可与箱体同框。
+    note: 软质包体整体外轮廓；双肩包、旅行背包、手提软包、旅行袋统一标本类，不按款式细分。判定看有无硬壳与拉杆轮：带硬壳箱体或拉杆/轮子的拉杆箱标 suitcase_body，其余软包标本类。软包上的提手、肩带、织带作为包体一部分不单独标注（不标 fixed_handle）；软包通常不带箱体部件，不为其推断 telescopic_handle、suitcase_wheel、fixed_handle。软包可单独出现在行李托盘内，也可与箱体同框。
