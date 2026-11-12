@@ -121,8 +121,8 @@ dataset:
   images_dir: images
   labels_dir: labels
   split_ratio: [0.8, 0.1, 0.1]
-  # 按拍摄批次/来源划分，避免相似帧泄漏到测试集（设计文档 5.3）
-  split_by: batch_prefix
+  # 按拍摄批次/来源划分，避免相似帧泄漏到测试集（设计文档 5.3）；
+  # 划分逻辑固定按批次前缀分组，无需配置
   split_seed: 42
 
 output:

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import sys
@@ -80,6 +81,54 @@ def resolve_base_weights(exp_cfg: dict, model_cfg: dict) -> tuple[str, str]:
             "以便 meta.json 记录训练所用规模"
         )
     return base, variant
+
+
+def _clear_stale_artifacts(out_dir: Path) -> None:
+    """清理上一轮训练遗留的导出产物（旧 model.onnx、meta 的 onnx 记录、评估报告）。
+
+    重训同名实验后，旧 ONNX 与新 best.pt 不再对应；服务端 auto 后端优先加载
+    ONNX，残留文件会让线上继续服务旧模型、评估报告张冠李戴。删除失败
+    （如被正在运行的服务占用）只警告不阻断训练。
+
+    调用时机在训练与验证成功之后：本轮训练中途失败时保留上一轮可用的
+    ONNX/评估报告，避免线上模型被“半成品”训练直接废掉。
+    """
+    removed: list[str] = []
+    # model.onnx 是 export_model 的标准产物；best.onnx 是 discover_model_file
+    # 也认可的兼容名（失败导出/历史版本可能残留），两者都必须清掉
+    for name in ("model.onnx", "best.onnx"):
+        onnx_file = out_dir / "weights" / name
+        if not onnx_file.exists():
+            continue
+        try:
+            onnx_file.unlink()
+            removed.append(f"weights/{name}")
+        except OSError as exc:
+            print(
+                f"[警告] 旧 ONNX 无法删除（可能被正在运行的服务占用）: {onnx_file} ({exc})\n"
+                "        请在训练结束后手动删除，否则服务端 auto 后端会继续加载旧模型。"
+            )
+    for pattern in ("eval_*.md", "eval_*.json"):
+        for p in out_dir.glob(pattern):
+            try:
+                p.unlink()
+                removed.append(p.name)
+            except OSError as exc:
+                print(f"[警告] 无法删除旧评估报告 {p}: {exc}")
+    # save_meta 只做浅合并，不会清理旧键；onnx 记录必须显式剔除
+    meta_file = out_dir / "meta.json"
+    if meta_file.exists():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            if meta.pop("onnx", None) is not None:
+                meta_file.write_text(
+                    json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                removed.append("meta.json:onnx 记录")
+        except Exception as exc:
+            print(f"[警告] 清理 meta.json 的 onnx 记录失败: {exc}")
+    if removed:
+        print(f"[清理] 已移除上一轮的旧导出产物: {', '.join(removed)}")
 
 
 def resolve_load_weights(base_weights: str, out_dir: Path, resume: bool) -> str:
@@ -233,7 +282,8 @@ def main() -> None:
         )
         sys.exit(f"加载权重失败: {exc}\n{hint}")
 
-    # 续训不会重建检测头，类别数必须与断点一致，否则标签 id 会被静默按新类别解释
+    # 续训不会重建检测头，类别数与类别名都必须与断点一致，否则标签 id 会被
+    # 静默按新类别解释（V1.5 重排/V1.6 扩类都踩过这个坑）
     if args.resume:
         ckpt_nc = int(getattr(model.model, "nc", 0) or 0)
         expected_nc = len(classes_cfg["classes"])
@@ -241,6 +291,14 @@ def main() -> None:
             sys.exit(
                 f"类别数与断点不一致：断点 {ckpt_nc} 类，classes.yaml 有 {expected_nc} 类。\n"
                 "续训不重建检测头，改类别请换 experiment.name 重新训练。"
+            )
+        ckpt_names = dict(getattr(model, "names", {}) or {})
+        expected_names = {int(c["id"]): str(c["name"]) for c in classes_cfg["classes"]}
+        if ckpt_names and ckpt_names != expected_names:
+            sys.exit(
+                "类别名与断点不一致：续训不重建检测头，标签 id 会被按新类别错误解释。\n"
+                f"  断点: {ckpt_names}\n  配置: {expected_names}\n"
+                "请改用与断点匹配的 classes.yaml，或换 experiment.name 重新训练。"
             )
 
     # 3. 训练（设计文档 6.1 步骤 5：在验证集上调参由 ultralytics 早停/最优权重机制承接）
@@ -292,6 +350,10 @@ def main() -> None:
     # imgsz 必须与训练一致：ultralytics 的 val 默认 640，不显式传入会低估 1,280 训练的结果
     metrics = best.val(data=str(data_yaml), split="val", imgsz=imgsz)
 
+    # 训练与验证都成功后才清理上一轮旧产物：中途失败（数据/环境问题）时
+    # 保留旧 ONNX 与评估报告，线上仍可继续服务上一版模型
+    _clear_stale_artifacts(out_dir)
+
     save_meta(
         best_path,
         {
@@ -308,8 +370,6 @@ def main() -> None:
                 # 调试台可用命令行覆盖部分超参：记录是否覆盖过，避免产物无法复现
                 "cli_override": bool(args.epochs or args.batch or args.imgsz or args.device),
             },
-            "conf": 0.25,
-            "iou": 0.7,
             "classes": [{"id": c["id"], "name": c["name"]} for c in classes_cfg["classes"]],
             "classes_file": args.classes,
             "metrics_val": {

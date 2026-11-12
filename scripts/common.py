@@ -31,14 +31,22 @@ def resolve(path: str | Path) -> Path:
 
 
 def find_weights(prefer: str = "best.pt") -> Path | None:
-    """按修改时间找最新的模型版本目录下的权重。"""
+    """按修改时间找最新的模型版本目录下的权重。
+
+    只在完全找不到 prefer 指定的 .pt 时才回退 model.onnx：导出后 ONNX 必然
+    比 best.pt 新，混在同一候选池里按 mtime 取最新，会让 evaluate / export 的
+    默认权重被最近一次导出的 ONNX 劫持（export 只认 .pt；evaluate 想评的
+    是 best.pt 的精度，静默评到旧 ONNX 会得出错误结论）。
+    """
     candidates = sorted(ROOT.glob("models/*/weights"))
     hits = [d / prefer for d in candidates if (d / prefer).exists()]
+    if hits:
+        return max(hits, key=lambda p: p.stat().st_mtime)
     if prefer.endswith(".pt"):
-        hits += [d / "model.onnx" for d in candidates if (d / "model.onnx").exists()]
-    if not hits:
-        return None
-    return max(hits, key=lambda p: p.stat().st_mtime)
+        onnx_hits = [d / "model.onnx" for d in candidates if (d / "model.onnx").exists()]
+        if onnx_hits:
+            return max(onnx_hits, key=lambda p: p.stat().st_mtime)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -50,6 +58,30 @@ def _batch_key(stem: str) -> str:
     return stem.split("_")[0].split("-")[0] or stem
 
 
+def _warn_if_unsplit_images(images_dir: Path, flat_images: list[Path]) -> None:
+    """已划分后，扁平目录里新出现的图片会被既有划分静默忽略——必须提醒。
+
+    划分是「拷贝而非移动」，扁平原文件会一直留在 images/ 根下，因此判断
+    「新增」的依据是同名文件是否已出现在某个 split 子目录，而不是目录非空。
+    """
+    split_names = {
+        p.name
+        for split in ("train", "val", "test")
+        for p in (images_dir / split).glob("*")
+        if p.is_file()
+    }
+    new_images = [p for p in flat_images if p.name not in split_names]
+    if not new_images:
+        return
+    sample = ", ".join(p.name for p in new_images[:3])
+    print(
+        f"[警告] 检测到 {len(new_images)} 张未划分的新图片（如 {sample}），"
+        "本次仍使用既有 train/val/test 划分，新图片不参与训练与评估。\n"
+        "        要并入新数据：确认文件名带批次前缀后，删除 images/ 与 labels/ 下的\n"
+        "        train|val|test 子目录并重跑（会按批次重新划分全部图片）。"
+    )
+
+
 def split_dataset_if_needed(ds_cfg: dict, seed: int, allow_random_split: bool = False) -> dict[str, int]:
     """images/ labels/ 下是扁平文件时，按批次分组划分 train/val/test（拷贝而非移动）。
 
@@ -59,12 +91,16 @@ def split_dataset_if_needed(ds_cfg: dict, seed: int, allow_random_split: bool = 
     images_dir = resolve(ds_cfg.get("root", "datasets")) / ds_cfg.get("images_dir", "images")
     labels_dir = resolve(ds_cfg.get("root", "datasets")) / ds_cfg.get("labels_dir", "labels")
 
-    if (images_dir / "train").is_dir() and any(images_dir.glob("train/*")):
-        return {s: len(list(images_dir.glob(f"{s}/*"))) for s in ("train", "val", "test")}
-
     flat_images = sorted(
         p for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in IMG_EXTS
     ) if images_dir.exists() else []
+
+    if (images_dir / "train").is_dir() and any(images_dir.glob("train/*")):
+        counts = {s: len(list(images_dir.glob(f"{s}/*"))) for s in ("train", "val", "test")}
+        # 批次前缀划分只在首次生效：之后新增到扁平目录的图片会被静默忽略，必须提醒
+        _warn_if_unsplit_images(images_dir, flat_images)
+        return counts
+
     if not flat_images:
         sys.exit(
             f"未找到图片：请先把 RGB 图片放入 {images_dir}\\（YOLO TXT 标签放 {labels_dir}\\），"

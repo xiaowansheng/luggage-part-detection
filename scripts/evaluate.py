@@ -31,6 +31,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def validate_class_names(model_names: dict, expected: dict, src: str) -> None:
+    """评估权重与当前 classes.yaml 的类别口径必须一致，否则指标按错误类别解读。
+
+    本项目类别体系经历过 V1.5 重排与 V1.6 扩类，旧权重配新类别表评估会
+    得到张冠李戴的分类别指标（类别通道错位），必须在评估前拦下。
+    """
+    if not model_names:
+        print(f"[警告] {src} 未携带类别名，无法校验类别口径；指标按当前 classes.yaml 解读")
+        return
+    if dict(model_names) != expected:
+        sys.exit(
+            f"权重类别体系与当前 classes.yaml 不一致，评估口径会错位:\n"
+            f"  权重: {model_names}\n  配置: {expected}\n"
+            "请改用与权重匹配的 classes.yaml（--classes），或按当前类别表重新训练。"
+        )
+
+
 def main() -> None:
     args = parse_args()
     train_cfg = load_yaml(resolve(args.config))
@@ -39,6 +56,10 @@ def main() -> None:
     weights = Path(args.weights) if args.weights else find_weights()
     if weights is None or not Path(weights).exists():
         sys.exit("未找到评估权重，请用 --weights 指定 models/<版本>/weights/best.pt")
+    if weights.suffix.lower() != ".pt":
+        # find_weights 的 ONNX 回退只用于“没有任何 .pt”的极端情况；评估走
+        # ultralytics 训练器，ONNX 无法直接 val，明确拒绝而不是让三方库报错
+        sys.exit(f"评估需要 .pt 权重（当前 {weights}）；请先训练或指定 best.pt")
 
     eval_cfg = train_cfg.get("eval", {})
     split = args.split or eval_cfg.get("split", "test")
@@ -51,6 +72,12 @@ def main() -> None:
     from ultralytics import YOLO
 
     model = YOLO(str(weights))
+    # 类别口径校验：模型类别名/数量必须与当前 classes.yaml 完全一致
+    validate_class_names(
+        dict(getattr(model, "names", {}) or {}),
+        {int(c["id"]): str(c["name"]) for c in classes_cfg["classes"]},
+        str(weights),
+    )
     meta = load_meta(weights)
     imgsz = int(meta.get("imgsz") or train_cfg["model"].get("imgsz", 1280))
     metrics = model.val(

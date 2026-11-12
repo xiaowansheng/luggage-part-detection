@@ -153,7 +153,22 @@ class TestCollectTrainKwargs:
 class TestRepoConfigs:
     """仓库内所有训练配置都要能通过参数名校验（防止改配置时写出无效参数）。"""
 
-    def test_all_train_configs_valid(self):
+    # 无 ultralytics 环境下用来兜底的键名快照：抓常见拼写错误。
+    # 装了 ultralytics 的环境会改用真实键集做完整校验；快照落后时
+    # （新增的合法参数不在快照里）报错信息会提示以真实环境为准。
+    _KEYS_SNAPSHOT = {
+        "epochs", "batch", "patience", "save_period", "seed", "deterministic",
+        "device", "workers", "cache", "amp", "optimizer", "lr0", "lrf",
+        "momentum", "weight_decay", "cos_lr", "warmup_epochs",
+        "warmup_momentum", "warmup_bias_lr", "box", "cls", "dfl", "val",
+        "plots", "hsv_h", "hsv_s", "hsv_v", "degrees", "translate",
+        "scale", "shear", "perspective", "flipud", "fliplr", "bgr",
+        "mosaic", "mixup", "copy_paste", "erasing", "auto_augment",
+        "close_mosaic", "rect", "fraction", "overlap_mask", "mask_ratio",
+        "multi_scale", "single_cls",
+    }
+
+    def test_all_train_configs_valid(self, monkeypatch):
         from pathlib import Path
 
         import yaml
@@ -161,6 +176,12 @@ class TestRepoConfigs:
         root = Path(__file__).resolve().parents[1]
         configs = sorted((root / "configs").glob("*.yaml"))
         assert configs, "configs/ 下没有 yaml 配置"
+
+        # 权威键集优先；没有 ultralytics 时用快照兜底，避免校验整体空转绿
+        legal = train_module._legal_train_keys()
+        if legal is None:
+            legal = set(self._KEYS_SNAPSHOT)
+        monkeypatch.setattr(train_module, "_legal_train_keys", lambda: legal)
 
         checked = []
         for path in configs:
@@ -172,3 +193,4 @@ class TestRepoConfigs:
             checked.append(path.name)
 
         assert "train.yaml" in checked, f"未校验到基线配置，实际: {checked}"
+        assert "train-focused.yaml" in checked and "train-yolo26m.yaml" in checked

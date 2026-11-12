@@ -64,6 +64,115 @@ def _check_output_layout(output_shape, head: str, num_classes: int) -> str | Non
     return None
 
 
+def _iou(a: tuple, b: tuple) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(ix2 - ix1, 0.0) * max(iy2 - iy1, 0.0)
+    if inter <= 0:
+        return 0.0
+    area_a = max(a[2] - a[0], 0.0) * max(a[3] - a[1], 0.0)
+    area_b = max(b[2] - b[0], 0.0) * max(b[3] - b[1], 0.0)
+    return inter / (area_a + area_b - inter) if area_a + area_b > inter else 0.0
+
+
+def _match_boxes(
+    reference: list[tuple[int, float, tuple]],
+    candidates: list[tuple[int, float, tuple]],
+    min_iou: float,
+) -> list[tuple[int, float, tuple]]:
+    """返回 candidates 中找不到同类别、IoU≥min_iou 参考框的多余检测。"""
+    unmatched = []
+    for c in candidates:
+        if not any(c[0] == r[0] and _iou(c[2], r[2]) >= min_iou for r in reference):
+            unmatched.append(c)
+    return unmatched
+
+
+def _numeric_consistency_check(
+    weights: Path, onnx_path: Path, imgsz: int, head: str, conf: float = 0.05
+) -> None:
+    """同一张固定随机图分别过 .pt 与导出的 ONNX，比对检测框是否一致。
+
+    输出形状对不上时 _check_output_layout 已经能拦，这里管「形状对但数值漂了」
+    （opset / simplify 引入的劣化）。比对基础设施本身不可用时只告警跳过，
+    不阻断导出；one-to-many 头出现明确的不一致才失败（端到端头与 .pt 预测
+    走不同后处理，只做单向告警统计）。
+    """
+    from PIL import Image
+
+    from app.config import Settings
+    from app.services.detector import OnnxDetector
+    from app.utils.classes import ClassCatalog, ClassMeta
+
+    try:
+        from ultralytics import YOLO
+
+        pt_model = YOLO(str(weights))
+        names = dict(pt_model.names or {})
+        if not names:
+            print("[自检] 权重未携带类别名，跳过数值一致性比对")
+            return
+
+        rng = np.random.default_rng(20261111)
+        pil = Image.fromarray(rng.integers(0, 256, (256, 256, 3), dtype=np.uint8))
+
+        # .pt 侧：与导出同分辨率、CPU 上确定性推理
+        pt_res = pt_model.predict(
+            pil, imgsz=imgsz, conf=conf, iou=0.7, device="cpu", verbose=False
+        )[0]
+        pt_boxes = [
+            (int(b.cls.item()), float(b.conf.item()), tuple(float(v) for v in b.xyxy[0].tolist()))
+            for b in pt_res.boxes
+        ][:100]
+
+        # ONNX 侧：用服务端同一条解码链路（letterbox/阈值/NMS/坐标还原）
+        catalog = ClassCatalog(
+            version="export-check",
+            classes=[
+                ClassMeta(
+                    id=int(i), name=str(n), cn_name=str(n), group="",
+                    color=(255, 255, 255), first_batch=True,
+                )
+                for i, n in sorted(names.items())
+            ],
+        )
+        detector = OnnxDetector(
+            onnx_path, catalog, Settings(backend="onnx", conf_threshold=conf, iou_threshold=0.7)
+        )
+        onnx_dets, _ = detector.detect(pil)
+        onnx_boxes = [
+            (d.class_id, d.confidence, d.bbox) for d in onnx_dets
+        ][:100]
+
+        if not pt_boxes and not onnx_boxes:
+            print("[自检] 两侧均未检出目标，数值一致性比对为空通过（换真实样本可复核）")
+            return
+
+        if head == "one-to-many":
+            miss_a = _match_boxes(pt_boxes, onnx_boxes, 0.85)
+            miss_b = _match_boxes(onnx_boxes, pt_boxes, 0.85)
+            if miss_a or miss_b:
+                sys.exit(
+                    "[自检失败] .pt 与 ONNX 检测框不一致（同图同阈值），导出可能引入数值劣化:\n"
+                    f"  仅 .pt 检出: {miss_a[:3]}\n  仅 ONNX 检出: {miss_b[:3]}"
+                )
+            print(f"[自检] 数值一致：pt {len(pt_boxes)} 框 / onnx {len(onnx_boxes)} 框全部匹配")
+        else:  # end-to-end：one-to-one 头与 .pt 的 NMS 后处理不同，只做单向告警
+            miss = _match_boxes(pt_boxes, onnx_boxes, 0.80)
+            if miss:
+                print(
+                    f"[警告] 端到端头有 {len(miss)} 个框在 .pt 预测中无匹配"
+                    f"（one-to-one 与 NMS 后处理存在合理差异，供参考）: {miss[:3]}"
+                )
+            else:
+                print(f"[自检] 数值一致：pt {len(pt_boxes)} 框在 ONNX 端均匹配")
+    except SystemExit:
+        raise
+    except Exception as exc:
+        # 比对基础设施不可用（缺依赖/环境问题）不应阻断导出
+        print(f"[警告] 数值一致性比对未能执行（不影响导出）: {exc}")
+
+
 def main() -> None:
     args = parse_args()
     weights = Path(args.weights) if args.weights else find_weights()
@@ -72,7 +181,8 @@ def main() -> None:
 
     train_cfg = load_yaml(resolve(args.config))
     meta = load_meta(weights)
-    imgsz = args.imgsz or int(meta.get("imgsz") or train_cfg["model"].get("imgsz", 960))
+    # 兜底默认与 train.py 的 model.imgsz 保持一致（1280），避免 meta/配置同时缺失时导出分辨率悄悄偏移
+    imgsz = args.imgsz or int(meta.get("imgsz") or train_cfg["model"].get("imgsz", 1280))
 
     head = args.head or (train_cfg.get("export") or {}).get("head", "one-to-many")
     if head not in ("one-to-many", "end-to-end"):
@@ -81,6 +191,25 @@ def main() -> None:
     from ultralytics import YOLO
 
     model = YOLO(str(weights))
+    # meta.json 的类别表是 ONNX 服务的通道映射依据；与权重自带类别名不一致时
+    # 必须先拦下，否则导出的 ONNX 会按错误类别表解码（数值自检也可能因类别
+    # 不同而报成「数值不一致」，掩盖真实原因）
+    pt_names = [
+        str(name) for _, name in sorted(dict(getattr(model, "names", {}) or {}).items())
+    ]
+    meta_classes = meta.get("classes") or []
+    meta_names = (
+        [str(c.get("name") or "") for c in meta_classes if isinstance(c, dict)]
+        if isinstance(meta_classes, list)
+        else []
+    )
+    if meta_names and pt_names and meta_names != pt_names:
+        sys.exit(
+            "meta.json 类别表与权重携带的类别名不一致，导出的 ONNX 会按错误类别表解码:\n"
+            f"  meta: {meta_names}\n  权重: {pt_names}\n"
+            "请确认没有把不同实验的 best.pt / meta.json 混放。"
+        )
+
     export_kwargs: dict = {
         "format": "onnx",
         "imgsz": imgsz,
@@ -106,17 +235,20 @@ def main() -> None:
         raise
     exported_path = Path(exported)
     target = weights.parent / "model.onnx"
-    if exported_path.resolve() != target.resolve():
-        shutil.move(str(exported_path), target)
 
-    # onnxruntime 自检：加载 + 跑一个 dummy batch + 校验输出布局
+    # 自检针对刚导出的候选文件；全部通过后才覆盖线上 model.onnx，
+    # 避免自检失败时把上一轮可用模型提前替换掉
     import onnxruntime as ort
 
-    session = ort.InferenceSession(str(target), providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(
+        str(exported_path), providers=["CPUExecutionProvider"]
+    )
     input_name = session.get_inputs()[0].name
     batch = 1 if args.no_dynamic else 2
     dummy = np.zeros((batch, 3, imgsz, imgsz), dtype=np.float32)
     output = session.run(None, {input_name: dummy})[0]
+    # 释放 ORT 对候选文件的句柄：Windows 下会话未关闭时 move 会报文件占用
+    del session
     num_classes = len(meta.get("classes") or []) or len(
         dict(getattr(model, "names", {}) or {})
     )
@@ -125,6 +257,12 @@ def main() -> None:
     error = _check_output_layout(output.shape, head, num_classes)
     if error:
         sys.exit(f"[自检失败] {error}；请确认 --head 与实际导出图一致")
+
+    # 数值一致性：同图过 .pt 与 ONNX，比对检测框（比对不可用时只告警）
+    _numeric_consistency_check(Path(weights), exported_path, imgsz, head)
+
+    if exported_path.resolve() != target.resolve():
+        shutil.move(str(exported_path), target)
 
     save_meta(
         weights,

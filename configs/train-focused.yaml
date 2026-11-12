@@ -125,7 +125,6 @@ dataset:
   images_dir: images
   labels_dir: labels
   split_ratio: [0.8, 0.1, 0.1]
-  split_by: batch_prefix
   split_seed: 42
   # 800 张按 8:1:1 划分后 val / test 各约 80 张，指标方差很大。
   # 按批次分组的副作用：批次数少于 8 时 test 分不出来（1~2 个批次还会让 val 为空、脚本直接退出）。
