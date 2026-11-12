@@ -87,6 +87,33 @@ class TestAssociationRules:
         assign_suitcase_ids([body, far], body_id)
         assert far.suitcase_id == -1
 
+    def test_non_part_classes_not_associated(self, catalog):
+        """行李框/背包不参与部件归属（V1.6 4.5）：包住箱体也固定 -1。
+
+        若按普通部件走包含裁决，托盘中心落在箱体内会被判给其内部箱体，
+        语义颠倒（托盘是容器不是箱体部件）。
+        """
+        from app.services.association import NON_PART_CLASS_NAMES
+
+        body_id = catalog.by_name("suitcase_body").id
+        tray_id = catalog.by_name("luggage_tray").id
+        backpack_id = catalog.by_name("backpack").id
+        wheel_id = catalog.by_name("suitcase_wheel").id
+        non_part = frozenset(
+            c.id for c in catalog.classes if c.name in NON_PART_CLASS_NAMES
+        )
+        assert non_part == {tray_id, backpack_id}
+
+        body = _det(body_id, 0.9, (20, 20, 80, 80))
+        tray = _det(tray_id, 0.95, (0, 0, 100, 100))  # 托盘包住箱体
+        backpack = _det(backpack_id, 0.85, (120, 120, 180, 180))  # 独立在箱体外
+        wheel = _det(wheel_id, 0.8, (40, 40, 60, 60))
+        assign_suitcase_ids([body, tray, backpack, wheel], body_id, non_part)
+
+        assert wheel.suitcase_id == 1  # 真部件正常归属
+        assert tray.suitcase_id == -1
+        assert backpack.suitcase_id == -1
+
     def test_default_off_keeps_zero(self):
         # 未启用关联时流水线不调用 assign，suitcase_id 保持 0 —— 由 run_inference 保证，
         # 这里验证 RawDetection 默认值

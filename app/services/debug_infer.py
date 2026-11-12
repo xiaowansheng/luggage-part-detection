@@ -66,7 +66,8 @@ def resolve_weights(settings: Settings) -> Path | None:
     if settings.model_path:
         path = resolve_path(settings.model_path)
         return path if path.exists() else None
-    return discover_model_file("models")
+    # 与 create_detector 一致：ultralytics 后端只认 .pt，发现顺序不混入 ONNX
+    return discover_model_file("models", prefer_onnx=settings.backend != "ultralytics")
 
 
 class DebugDetectorCache:

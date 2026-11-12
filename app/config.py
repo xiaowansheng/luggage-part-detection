@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     # ---- 输入规格（设计文档 7.2）----
     max_upload_mb: float = 20.0
     max_image_long_side: int = 6000
+    # 解码前像素总数上限（内存防护）：纯色 PNG 能用小体积声明巨大尺寸，
+    # 长边校验在解码后的话，先解码上亿像素已是数百 MB 内存尖峰
+    max_image_pixels: int = 80_000_000
     # 超长边时按配置压缩；False 则直接拒绝
     downscale_oversize: bool = True
     # 分辨率建议下限（设计文档 7.2：长边 >= 1280），仅告警不拒绝

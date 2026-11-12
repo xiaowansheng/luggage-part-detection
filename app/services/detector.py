@@ -23,8 +23,16 @@ import numpy as np
 from PIL import Image
 
 from app.config import Settings, resolve_path
-from app.services.association import assign_suitcase_ids, box_iou
-from app.services.hard_examples import detect_reasons, save_hard_example
+from app.services.association import (
+    NON_PART_CLASS_NAMES,
+    assign_suitcase_ids,
+    box_iou,
+)
+from app.services.hard_examples import (
+    LOW_CONF_RANGE,
+    detect_reasons,
+    save_hard_example,
+)
 from app.utils.classes import ClassCatalog
 from app.utils.image import (
     LetterboxResult,
@@ -97,14 +105,26 @@ class BaseDetector(ABC):
 # 模型发现与设备解析
 # ---------------------------------------------------------------------------
 
-def discover_model_file(models_root: str | Path = "models") -> Path | None:
-    """在 models/<版本>/weights/ 下自动发现可用权重，优先 ONNX（部署友好）。"""
+def discover_model_file(
+    models_root: str | Path = "models", prefer_onnx: bool = True
+) -> Path | None:
+    """在 models/<版本>/weights/ 下自动发现可用权重。
+
+    prefer_onnx=True 时每个版本优先 ONNX（部署友好，auto/onnx 后端用）；
+    False 时只认 .pt（ultralytics 后端无法加载 ONNX，不能被同目录更新的
+    ONNX 抢走）。跨版本仍按修改时间取最新。
+    """
     root = resolve_path(models_root)
     if not root.exists():
         return None
+    names = (
+        ("model.onnx", "best.onnx", "best.pt", "last.pt")
+        if prefer_onnx
+        else ("best.pt", "last.pt")
+    )
     candidates: list[Path] = []
     for weights_dir in sorted(root.glob("*/weights")):
-        for name in ("model.onnx", "best.onnx", "best.pt", "last.pt"):
+        for name in names:
             p = weights_dir / name
             if p.exists():
                 candidates.append(p)
@@ -112,6 +132,30 @@ def discover_model_file(models_root: str | Path = "models") -> Path | None:
     if not candidates:
         return None
     return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def _meta_class_names(raw) -> list[str]:
+    """解析 meta.json 的训练侧类别表：正式格式是 [{"id", "name"}] 列表；
+    兼容手工写的 {"0": "name"} 字典与纯字符串列表，避免 meta 格式小偏差
+    让服务端启动直接崩掉（加载失败比类别映射告警更糟）。"""
+    if isinstance(raw, dict):
+
+        def _key(item):
+            try:
+                return (0, int(item[0]))
+            except (TypeError, ValueError):
+                return (1, str(item[0]))
+
+        return [str(name) for _, name in sorted(raw.items(), key=_key)]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    names: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            names.append(str(item.get("name") or ""))
+        else:
+            names.append(str(item))
+    return names
 
 
 def _resolve_device(name: str) -> str:
@@ -283,6 +327,7 @@ class OnnxDetector(BaseDetector):
         if self.head_layout == "end2end":
             # 端到端头 6 列里没有类别通道，类别数只能由类别体系决定
             self.num_classes = len(catalog.classes)
+            nc_model = len(meta.get("classes") or []) or len(catalog.classes)
             logger.info(
                 "OnnxDetector 检测到端到端（无 NMS）输出 %s，类别数取类别体系 %d",
                 list(output_shape), self.num_classes,
@@ -291,29 +336,52 @@ class OnnxDetector(BaseDetector):
             # 锚点头：通道数 = 4 + 类别数（动态 batch 时为符号维度，回退类别体系）
             num_channels = output_shape[1] if len(output_shape) in (2, 3) else None
             if isinstance(num_channels, int) and num_channels > 4:
-                num_classes = num_channels - 4
+                nc_model = num_channels - 4
             else:
-                num_classes = len(catalog.classes)
-            if num_classes != len(catalog.classes):
+                nc_model = len(catalog.classes)
+            if nc_model != len(catalog.classes):
                 logger.warning(
                     "ONNX 输出类别数 %d 与类别体系 %d 不一致，按输出通道数截断/忽略；"
                     "若刚调整过 classes.yaml，请用新类别体系重训并重新导出——"
                     "旧权重的类别通道会错位，截断解码得到的是错误类别",
-                    num_classes, len(catalog.classes),
+                    nc_model, len(catalog.classes),
                 )
-            self.num_classes = min(num_classes, len(catalog.classes))
+            self.num_classes = min(nc_model, len(catalog.classes))
+
+        # 输出通道 -> 当前类别体系 id 的映射表（-1 = 丢弃）。
+        # ONNX 输出按训练时的类别顺序排列，只按通道序号对齐 classes.yaml 时，
+        # 同数量的重排/改名会静默错标全部输出；meta.json 的 classes 是训练侧
+        # 权威类别表（train.py 写入），按名称映射到当前体系。meta 缺失或
+        # 格式不可用时（手工构造/第三方导出）退化为序号对齐——这是最好的近似。
+        meta_classes = meta.get("classes") or []
+        id_by_name = {c.name: c.id for c in catalog.classes}
+        train_names = _meta_class_names(meta_classes) if meta_classes else []
+        if train_names:
+            lut = [id_by_name.get(n, -1) for n in train_names[:nc_model]]
+            if len(train_names) < nc_model:
+                lut += [-1] * (nc_model - len(train_names))
+            unknown = sorted({n for n in train_names[:nc_model] if n not in id_by_name})
+            if unknown:
+                logger.warning(
+                    "权重(训练侧)类别不在当前类别体系中，对应输出已丢弃: %s", unknown
+                )
+        else:
+            lut = [i if i < len(catalog.classes) else -1 for i in range(nc_model)]
+        self._channel_lut = np.asarray(lut, dtype=np.int64)
         logger.info(
             "OnnxDetector 已加载 %s (version=%s, imgsz=%d, device=%s, head=%s)",
             weights, self.model_version, self._imgsz, self._device, self.head_layout,
         )
 
     def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
-        t0 = time.perf_counter()
         lb: LetterboxResult = letterbox(image, self._imgsz)
         # HWC RGB uint8 -> NCHW float32 /255
         tensor = lb.image.astype(np.float32) / 255.0
         tensor = tensor.transpose(2, 0, 1)[None, ...]
 
+        # 耗时口径（schemas/detection.py：纯模型推理）：只计 session.run，
+        # 不含 letterbox/张量构建等预处理
+        t0 = time.perf_counter()
         outputs = self.session.run(None, {self.input_name: tensor})
         preds = outputs[0]
 
@@ -329,12 +397,20 @@ class OnnxDetector(BaseDetector):
         confidences = class_scores.max(axis=1)
 
         mask = confidences >= self.settings.conf_threshold
+        # 通道序号 -> 当前类别体系 id（未知通道丢弃，不进入 NMS）
+        if len(self._channel_lut):
+            safe_ids = self._channel_lut[
+                np.clip(class_ids, 0, len(self._channel_lut) - 1)
+            ]
+        else:
+            safe_ids = np.full_like(class_ids, -1)
+        mask &= safe_ids >= 0
         if not mask.any():
             return [], elapsed_ms
 
         boxes_xywh = boxes_xywh[mask]
         confidences = confidences[mask]
-        class_ids = class_ids[mask]
+        class_ids = safe_ids[mask]
 
         # 中心点 xywh -> 角点 xyxy（letterbox 输入空间）
         cx, cy, w, h = boxes_xywh[:, 0], boxes_xywh[:, 1], boxes_xywh[:, 2], boxes_xywh[:, 3]
@@ -370,17 +446,26 @@ class OnnxDetector(BaseDetector):
             return []
 
         confidences = preds[:, 4]
-        class_ids = preds[:, 5].astype(np.int64)
+        raw_ids = preds[:, 5].astype(np.int64)
         mask = confidences >= self.settings.conf_threshold
-        # 类别越界（模型类别多于类别体系）直接丢弃，避免下游按类别名索引失败
-        mask &= (class_ids >= 0) & (class_ids < self.num_classes)
+        # 模型内部类别 id -> 当前类别体系 id（meta 缺失时为序号对齐）；
+        # 越界/未知通道直接丢弃，避免下游按类别名索引失败
+        in_range = (raw_ids >= 0) & (raw_ids < len(self._channel_lut))
+        if len(self._channel_lut):
+            looked_up = self._channel_lut[
+                np.clip(raw_ids, 0, len(self._channel_lut) - 1)
+            ]
+        else:
+            looked_up = np.full_like(raw_ids, -1)
+        mapped_ids = np.where(in_range, looked_up, -1)
+        mask &= mapped_ids >= 0
         if not mask.any():
             return []
 
         order = np.argsort(-confidences[mask])
         boxes = preds[mask, :4].astype(np.float32)[order]
         confidences = confidences[mask][order]
-        class_ids = class_ids[mask][order]
+        class_ids = mapped_ids[mask][order]
 
         boxes_orig = restore_boxes(boxes, lb, image.size[0], image.size[1])
         detections = [
@@ -585,20 +670,37 @@ def create_detector(settings: Settings, catalog: ClassCatalog) -> BaseDetector:
             if not weights.exists():
                 raise FileNotFoundError(f"模型文件不存在: {weights}")
         else:
-            weights = discover_model_file("models")
+            weights = discover_model_file("models", prefer_onnx=backend != "ultralytics")
 
     if backend == "mock" or (backend == "auto" and weights is None):
         if backend != "mock":
             logger.warning("auto 后端未发现模型文件，回退到 mock")
         return _maybe_wrap_two_stage(MockDetector(catalog, settings), catalog, settings)
 
-    suffix = weights.suffix.lower()  # type: ignore[union-attr]
+    if weights is None:
+        # 显式指定 ultralytics/onnx 但没找到权重：给出可操作的错误而非裸异常
+        hint = (
+            "请把 best.pt 放入 models/<版本>/weights/ 或设置 SUITCASE_MODEL_PATH"
+            if backend == "ultralytics"
+            else "请先运行 scripts/export_model.py 导出 ONNX 或设置 SUITCASE_MODEL_PATH"
+        )
+        raise FileNotFoundError(f"backend={backend} 未找到可用权重：{hint}")
+
+    suffix = weights.suffix.lower()
     if backend == "onnx" or (backend == "auto" and suffix == ".onnx"):
-        detector: BaseDetector = OnnxDetector(weights, catalog, settings)  # type: ignore[arg-type]
+        if suffix != ".onnx":
+            raise ValueError(
+                f"backend=onnx 需要 .onnx 权重，发现的却是 {weights}；"
+                "请先运行 scripts/export_model.py 导出，或改用 backend=ultralytics"
+            )
+        detector: BaseDetector = OnnxDetector(weights, catalog, settings)
     elif suffix != ".pt":
-        raise ValueError(f"不支持的模型文件后缀: {weights}")
+        raise ValueError(
+            f"backend=ultralytics 不支持 {suffix or '无后缀'} 权重（{weights}）；"
+            "请改用 backend=onnx 或提供 .pt 权重"
+        )
     else:
-        detector = UltralyticsDetector(weights, catalog, settings)  # type: ignore[arg-type]
+        detector = UltralyticsDetector(weights, catalog, settings)
     return _maybe_wrap_two_stage(detector, catalog, settings)
 
 
@@ -632,12 +734,20 @@ def run_inference(
         max_long_side=settings.max_image_long_side,
         min_long_side=settings.min_image_long_side,
         downscale_oversize=settings.downscale_oversize,
+        max_pixels=settings.max_image_pixels,
     )
     detections, infer_ms = detector.detect(loaded.image)
 
-    # 部件-箱体几何关联（设计文档 V1.2 4.5：默认关闭，开启后 1~N / -1）
+    # 部件-箱体几何关联（设计文档 V1.2 4.5：默认关闭，开启后 1~N / -1；
+    # V1.6 4.5：luggage_tray / backpack 是容器/独立物，不参与归属，固定 -1）
     if settings.associate:
-        assign_suitcase_ids(detections, catalog.by_name("suitcase_body").id)
+        assign_suitcase_ids(
+            detections,
+            catalog.by_name("suitcase_body").id,
+            non_part_class_ids=frozenset(
+                c.id for c in catalog.classes if c.name in NON_PART_CLASS_NAMES
+            ),
+        )
 
     items = sorted(detections, key=lambda d: -d.confidence)
     det_dicts = [
@@ -652,7 +762,9 @@ def run_inference(
     ]
 
     visualization_base64: str | None = None
-    if visualize and det_dicts:
+    if visualize:
+        # 零检测时也返回叠加图（原图）：调用方不应区分不出「未请求可视化」
+        # 与「请求了但没有目标」（schemas/detection.py 的字段描述）
         drawn = draw_detections(
             loaded.image,
             [
@@ -685,7 +797,17 @@ def run_inference(
     # 难例触发捕获与落盘（设计文档 V1.2 5.5，一期）；失败不影响接口响应
     if settings.hard_example_capture:
         try:
-            reasons = detect_reasons(detections, catalog)
+            # 低置信窗口下限取 max(0.30, conf_threshold)：阈值抬高时避免窗口死区，
+            # 阈值低于 0.30 时仍保留设计文档 [0.30, 0.50) 的边缘样本口径；
+            # 阈值 ≥ 0.50 时窗口为空，停用该触发器
+            window_low = max(LOW_CONF_RANGE[0], settings.conf_threshold)
+            reasons = detect_reasons(
+                detections,
+                catalog,
+                low_conf=(window_low, LOW_CONF_RANGE[1])
+                if window_low < LOW_CONF_RANGE[1]
+                else None,
+            )
             if reasons:
                 save_hard_example(settings, loaded.image, result, reasons)
         except Exception as exc:

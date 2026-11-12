@@ -83,6 +83,26 @@ class TestDetectReasons:
         ]
         assert detect_reasons(dets, catalog) == []
 
+    def test_window_adapts_to_threshold(self, catalog):
+        """低置信窗口下限随推理阈值抬升；阈值 ≥ 0.5 时窗口停用。"""
+        m = ids(catalog)
+        dets = [RawDetection(m["suitcase_wheel"], 0.42, (0, 0, 10, 10))]
+        # conf_threshold=0.35 -> 窗口 [0.35, 0.50)，0.42 命中
+        assert detect_reasons(dets, catalog, low_conf=(0.35, 0.50))[0].label == "low_confidence"
+        # conf_threshold=0.45 -> 0.42 低于推理阈值本就不会输出，不再触发
+        assert detect_reasons(dets, catalog, low_conf=(0.45, 0.50)) == []
+        # 阈值 ≥ 0.50：窗口停用（None）
+        assert detect_reasons(dets, catalog, low_conf=None) == []
+        # 结构冲突触发器不受窗口影响
+        overlap = [
+            RawDetection(m["fixed_handle"], 0.9, (0, 0, 100, 20)),
+            RawDetection(m["telescopic_handle"], 0.9, (2, 0, 102, 20)),
+        ]
+        assert (
+            detect_reasons(overlap, catalog, low_conf=None)[0].label
+            == "structural_conflict:handle_overlap"
+        )
+
 
 class TestSaveHardExample:
     def test_save_buckets_by_reason_and_class(self, tmp_path):
@@ -118,6 +138,33 @@ class TestSaveHardExample:
 
 
 class TestPipelineIntegration:
+    def test_pipeline_window_follows_conf_threshold(self, monkeypatch, tmp_path):
+        """conf_threshold ≥ 0.5 时低置信窗口停用：注入 0.42 的检测不再落盘。"""
+        c, app = build_client(
+            monkeypatch,
+            hard_example_capture="true",
+            hard_example_dir=str(tmp_path / "hard"),
+            conf_threshold="0.55",
+        )
+        detector = app.state.detector
+        catalog = app.state.catalog
+        orig = detector.detect
+
+        def detect_with_low_conf(image):
+            dets, ms = orig(image)
+            dets.append(RawDetection(catalog.by_name("suitcase_wheel").id, 0.42, (10, 10, 40, 40)))
+            return dets, ms
+
+        detector.detect = detect_with_low_conf
+        with c:
+            r = c.post(
+                "/api/v1/detect",
+                files=[("file", ("a.jpg", make_suitcase_image(320, 240), "image/jpeg"))],
+            )
+            assert r.status_code == 200
+        # 阈值 0.55 >= 0.50：窗口为空，注入的 0.42 检测不触发难例落盘
+        assert not list((tmp_path / "hard").rglob("*.json"))
+
     def test_api_writes_hard_example_when_triggered(self, monkeypatch, tmp_path):
         """mock 检测结果置信度都 >0.5，注入一个 0.4 的检测验证落盘链路。"""
         c, app = build_client(

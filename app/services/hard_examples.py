@@ -1,7 +1,10 @@
 """难例触发捕获与落盘（设计文档 V1.2 5.5：一期实现触发捕获与落盘）。
 
 触发规则：
-- low_confidence：存在置信度落在 [0.30, 0.50) 的检测（误检/漏检高发区）。
+- low_confidence：存在置信度落在低置信窗口（设计口径 [0.30, 0.50)）的检测
+  （误检/漏检高发区）。调用方按推理阈值自适应下限 max(0.30, conf_threshold)：
+  阈值高于 0.30 时窗口收窄避免死区；阈值 ≥ 0.50 时窗口为空、该触发器停用
+  （见 run_inference）。
 - structural_conflict:handle_overlap：fixed_handle 与 telescopic_handle 框 IoU > 0.8
   （V1.3 起 top/side_handle 合并为 fixed_handle）。
 - structural_conflict:wheel_count：单个 suitcase_body 范围内检出超过 8 个行李箱轮子。
@@ -28,7 +31,7 @@ from app.utils.classes import ClassCatalog
 
 logger = logging.getLogger(__name__)
 
-LOW_CONF_RANGE = (0.30, 0.50)  # [low, high)
+LOW_CONF_RANGE = (0.30, 0.50)  # [low, high)：默认低置信窗口
 HANDLE_IOU_LIMIT = 0.8
 MAX_WHEELS_PER_BODY = 8
 
@@ -46,16 +49,30 @@ class HardExampleReason:
     classes: tuple[str, ...]  # 二级桶：涉及的类别名（按字母序）
 
 
-def detect_reasons(detections: Sequence[_DetectionLike], catalog: ClassCatalog) -> list[HardExampleReason]:
-    """返回触发原因列表（空列表 = 非难例）。"""
+def detect_reasons(
+    detections: Sequence[_DetectionLike],
+    catalog: ClassCatalog,
+    low_conf: tuple[float, float] | None = LOW_CONF_RANGE,
+) -> list[HardExampleReason]:
+    """返回触发原因列表（空列表 = 非难例）。
+
+    low_conf：低置信窗口 (low, high)，None = 停用该触发器；
+    调用方（run_inference）会按推理阈值自适应下限，避免阈值 ≥ 0.5 时
+    窗口永不触发的死区。
+    """
     reasons: list[HardExampleReason] = []
 
-    low, high = LOW_CONF_RANGE
-    marginal_classes = {catalog.names[d.class_id] for d in detections if low <= d.confidence < high}
-    if marginal_classes:
-        reasons.append(
-            HardExampleReason("low_confidence", "low_confidence", tuple(sorted(marginal_classes)))
-        )
+    if low_conf is not None:
+        low, high = low_conf
+        marginal_classes = {
+            catalog.names[d.class_id] for d in detections if low <= d.confidence < high
+        }
+        if marginal_classes:
+            reasons.append(
+                HardExampleReason(
+                    "low_confidence", "low_confidence", tuple(sorted(marginal_classes))
+                )
+            )
 
     id_fixed = catalog.by_name("fixed_handle")
     id_tele = catalog.by_name("telescopic_handle")

@@ -21,6 +21,10 @@ from typing import Protocol, Sequence
 BODY_CONF_MIN = 0.5
 IOU_TIE_MARGIN = 0.05
 
+# 不参与部件归属的类别（设计文档 V1.6 4.5：行李框与背包是容器/独立物，
+# 不参与关联编号——托盘包住箱体不等于托盘属于箱体）。关联启用时它们固定 -1。
+NON_PART_CLASS_NAMES = frozenset({"luggage_tray", "backpack"})
+
 
 class _DetectionLike(Protocol):
     class_id: int
@@ -57,10 +61,29 @@ def point_box_distance(cx: float, cy: float, box: Sequence[float]) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
-def assign_suitcase_ids(detections: list[_DetectionLike], body_class_id: int) -> None:
-    """按 4.5 规则就地填充每个检测的 suitcase_id。"""
+def assign_suitcase_ids(
+    detections: list[_DetectionLike],
+    body_class_id: int,
+    non_part_class_ids: frozenset[int] | set[int] = frozenset(),
+) -> None:
+    """按 4.5 规则就地填充每个检测的 suitcase_id。
+
+    non_part_class_ids：不参与部件归属的类别 id（见 NON_PART_CLASS_NAMES，
+    由调用方从类别表解析）。这些检测的 suitcase_id 固定 -1（不适用），
+    不进入包含/交集裁决——否则托盘中心落在箱体内会被判给其内部箱体，
+    语义颠倒。
+    """
     bodies = [d for d in detections if d.class_id == body_class_id]
-    parts = [d for d in detections if d.class_id != body_class_id]
+    parts = [
+        d
+        for d in detections
+        if d.class_id != body_class_id and d.class_id not in non_part_class_ids
+    ]
+
+    # 容器/独立物不参与关联，固定 -1（关联启用时的「不适用」语义）
+    for d in detections:
+        if d.class_id in non_part_class_ids:
+            d.suitcase_id = -1
 
     qualified = sorted(
         (d for d in bodies if d.confidence >= BODY_CONF_MIN),

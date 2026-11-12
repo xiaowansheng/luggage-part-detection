@@ -109,6 +109,45 @@ class TestValidateAndLoad:
         )
         assert loaded.warnings and "1280" in loaded.warnings[0]
 
+    def test_pixel_cap_rejected_before_decode(self):
+        """像素总数超限在解码前拒绝（413），且不受 downscale_oversize 影响。"""
+        with pytest.raises(errors.ApiError) as e:
+            validate_and_load(
+                _png_bytes(w=200, h=100),
+                max_bytes=1_000_000,
+                max_long_side=6000,
+                max_pixels=10_000,
+            )
+        assert e.value.status_code == 413
+        assert "像素总数" in e.value.message
+
+    def test_pixel_cap_default_allows_normal_images(self):
+        """不传 max_pixels 时用默认上限，常规图片不受影响。"""
+        loaded = validate_and_load(
+            _png_bytes(w=200, h=100), max_bytes=1_000_000, max_long_side=6000
+        )
+        assert (loaded.width, loaded.height) == (200, 100)
+
+    def test_zero_max_long_side_disables_limit(self):
+        """max_long_side=0 表示关闭长边限制，不能被缩放成 1x1。"""
+        loaded = validate_and_load(
+            _png_bytes(w=200, h=100), max_bytes=1_000_000, max_long_side=0
+        )
+        assert (loaded.width, loaded.height) == (200, 100)
+        assert loaded.resized is False
+
+    def test_long_side_reject_before_decode(self):
+        """拒绝压缩模式下，超长边在解码前即 413（不再先解码后拒绝）。"""
+        with pytest.raises(errors.ApiError) as e:
+            validate_and_load(
+                _png_bytes(w=4000, h=200),
+                max_bytes=10_000_000,
+                max_long_side=1000,
+                downscale_oversize=False,
+            )
+        assert e.value.status_code == 413
+        assert "长边" in e.value.message
+
 
 class TestLetterbox:
     def test_geometry(self):
@@ -139,3 +178,9 @@ class TestLetterbox:
     def test_restore_empty(self):
         lb = letterbox(Image.new("RGB", (64, 64)), 128)
         assert restore_boxes(np.zeros((0, 4)), lb, 64, 64).shape == (0, 4)
+
+    def test_extreme_aspect_ratio_no_crash(self):
+        """1×3000 的极端长宽比：非约束边兜底为 1px，不再抛 ValueError -> 500。"""
+        lb = letterbox(Image.new("RGB", (1, 3000)), 1280)
+        assert lb.image.shape == (1280, 1280, 3)
+        assert lb.new_w == 1 and lb.new_h == 1280

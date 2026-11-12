@@ -14,6 +14,12 @@ from app import errors
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
+# 解码前像素总数上限（内存防护）：纯色 PNG 能用极小体积声明巨大尺寸，
+# 若长边校验发生在解码后，先解码上亿像素再压缩已是数百 MB 内存尖峰；
+# 8,950 万~1.79 亿像素给 PIL 的默认行为是仅告警不拦截，这里显式拒绝。
+# 可用 SUITCASE_MAX_IMAGE_PIXELS 覆盖（对应 Settings.max_image_pixels）
+DEFAULT_MAX_IMAGE_PIXELS = 80_000_000
+
 
 def sniff_format(data: bytes) -> str | None:
     if data[:3] == _JPEG_MAGIC:
@@ -47,11 +53,13 @@ def validate_and_load(
     max_long_side: int,
     min_long_side: int = 0,
     downscale_oversize: bool = True,
+    max_pixels: int | None = None,
 ) -> LoadedImage:
     """校验并解码一张图片字节。
 
     校验顺序与错误码（设计文档 7.1/7.2）：
-    大小超限 -> 413；格式不支持 -> 415；解码失败 -> 422。
+    大小超限 -> 413；格式不支持 -> 415；解码失败 -> 422；
+    长边超限且拒绝压缩 -> 413（解码前拦截）；像素总数超限 -> 413（解码前拦截）。
     """
     warnings: list[str] = []
     if len(data) > max_bytes:
@@ -66,6 +74,19 @@ def validate_and_load(
 
     try:
         with Image.open(io.BytesIO(data)) as img:
+            # 解码前防护：尺寸来自文件头（无需解码），先拦住超长边与像素炸弹
+            header_w, header_h = img.size
+            if max_long_side and max(header_w, header_h) > max_long_side and not downscale_oversize:
+                raise errors.file_too_large(
+                    f"图片长边 {max(header_w, header_h)}px 超过上限 {max_long_side}px"
+                )
+            cap = max_pixels if max_pixels else DEFAULT_MAX_IMAGE_PIXELS
+            if header_w * header_h > cap:
+                raise errors.file_too_large(
+                    f"图片像素总数 {header_w}x{header_h} = "
+                    f"{header_w * header_h / 1e6:.0f} MP 超过上限 {cap / 1e6:.0f} MP，"
+                    "为防解码内存风险已拒绝（可用 SUITCASE_MAX_IMAGE_PIXELS 调整）"
+                )
             img.load()
             # 按 EXIF 方向自动旋转
             image = ImageOps.exif_transpose(img)
@@ -81,7 +102,9 @@ def validate_and_load(
     width, height = image.size
     resized = False
     long_side = max(width, height)
-    if long_side > max_long_side:
+    # max_long_side=0 表示关闭长边限制（与上面的解码前检查保持一致）；
+    # 否则这里会按 scale=0 把图片缩成 1x1
+    if max_long_side and long_side > max_long_side:
         if not downscale_oversize:
             raise errors.file_too_large(
                 f"图片长边 {long_side}px 超过上限 {max_long_side}px"
@@ -124,7 +147,9 @@ def letterbox(image: Image.Image, target: int, fill: int = 114) -> LetterboxResu
     """
     w, h = image.size
     scale = min(target / w, target / h)
-    new_w, new_h = round(w * scale), round(h * scale)
+    # 极端长宽比（如 1×3000）时非约束边会缩到 0：resize((0, x)) 抛未捕获
+    # ValueError -> 500；兜底为 1px（restore 按理论 scale 还原，误差 ≤1px）
+    new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
     resized = image.resize((new_w, new_h), Image.BILINEAR)
 
     canvas = Image.new("RGB", (target, target), (fill, fill, fill))

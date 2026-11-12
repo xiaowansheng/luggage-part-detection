@@ -157,6 +157,49 @@ class TestOnnxPostprocess:
         assert [round(v, 1) for v in d0.bbox] == [54.0, 38.0, 74.0, 58.0]
         assert catalog.names[1] in by_name
 
+    def test_channel_mapping_from_meta(self, tmp_path, catalog):
+        """meta.json 记录训练侧类别表时，通道按名称映射而非序号对齐。
+
+        同数量的重排/改名若只按通道序号对齐 classes.yaml，会静默错标全部
+        输出且无任何告警——这里是 ONNX 后端与 .pt 后端（按名称映射）的关键差异。
+        """
+        from app.services.detector import OnnxDetector
+
+        version_dir = tmp_path / "v-perm"
+        weights_dir = version_dir / "weights"
+        weights_dir.mkdir(parents=True)
+        weights = weights_dir / "model.onnx"
+        self._make_fake_onnx(tmp_path).replace(weights)
+        # 训练侧类别表：channel 0 = telescopic_handle、1 = suitcase_body、2 = fixed_handle
+        # （与当前 classes.yaml 的 id 顺序不同，模拟 V1.5 式重排）
+        (version_dir / "meta.json").write_text(
+            json.dumps(
+                {
+                    "version": "v-perm",
+                    "classes": [
+                        {"id": 0, "name": "telescopic_handle"},
+                        {"id": 1, "name": "suitcase_body"},
+                        {"id": 2, "name": "fixed_handle"},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        detector = OnnxDetector(
+            weights, catalog, Settings(backend="onnx", conf_threshold=0.5, iou_threshold=0.5)
+        )
+        img = Image.new("RGB", (128, 96), (128, 128, 128))
+        detections, _ = detector.detect(img)
+
+        by_name = {catalog.names[d.class_id]: d for d in detections}
+        # box0 是通道 0（conf .9）-> telescopic_handle；序号对齐会错解成 suitcase_body
+        assert "telescopic_handle" in by_name
+        assert by_name["telescopic_handle"].confidence == pytest.approx(0.9)
+        # box2 是通道 1（conf .6）-> suitcase_body
+        assert "suitcase_body" in by_name
+        assert by_name["suitcase_body"].confidence == pytest.approx(0.6)
+
     def _make_fake_end2end_onnx(self, tmp_path, max_det: int = 300):
         """构造 YOLO26 one-to-one（端到端）头的假模型：输出 (1, 300, 6)。"""
         import onnx
@@ -272,6 +315,94 @@ class TestRunInference:
         raw = base64.b64decode(data["visualization_base64"])
         assert raw[:8] == b"\x89PNG\r\n\x1a\n"
 
+    def test_visualize_with_zero_detections(self, catalog):
+        """visualize=true 且零检测时也返回叠加图（原图），不能返回 null。"""
+        import base64
+
+        settings = Settings(backend="mock", associate=False)
+        detector = _FakeDetector(catalog, settings, lambda image: [])
+        data = run_inference(detector, make_suitcase_image(320, 240), visualize=True)
+        assert data["detections"] == []
+        raw = base64.b64decode(data["visualization_base64"])
+        assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+class TestMetaClassNames:
+    """meta.json 类别表解析：正式列表格式 + 手工字典/字符串列表兼容。"""
+
+    def test_formats(self):
+        from app.services.detector import _meta_class_names
+
+        assert _meta_class_names([{"id": 0, "name": "a"}, {"id": 1, "name": "b"}]) == [
+            "a",
+            "b",
+        ]
+        assert _meta_class_names({"1": "b", "0": "a"}) == ["a", "b"]
+        assert _meta_class_names(["a", "b"]) == ["a", "b"]
+
+
+class TestDiscoverModelFile:
+    """权重发现顺序：auto/onnx 优先 ONNX，ultralytics 只认 .pt。"""
+
+    def _make_weights(self, root, version: str, files: dict[str, bytes], age: float = 0.0):
+        import os
+        import time
+
+        w = root / version / "weights"
+        w.mkdir(parents=True, exist_ok=True)
+        for name, content in files.items():
+            p = w / name
+            p.write_bytes(content)
+            if age:
+                old = time.time() - age
+                os.utime(p, (old, old))
+        return w
+
+    def test_default_prefers_onnx(self, tmp_path):
+        from app.services.detector import discover_model_file
+
+        self._make_weights(tmp_path, "v1", {"best.pt": b"p", "model.onnx": b"o"})
+        assert discover_model_file(tmp_path).name == "model.onnx"
+
+    def test_prefer_pt_returns_best_pt(self, tmp_path):
+        from app.services.detector import discover_model_file
+
+        w = self._make_weights(tmp_path, "v1", {"best.pt": b"p", "model.onnx": b"o"})
+        assert discover_model_file(tmp_path, prefer_onnx=False) == w / "best.pt"
+
+    def test_prefer_pt_skips_onnx_only_versions(self, tmp_path):
+        """更新的 ONNX 不能劫持 ultralytics 后端的 .pt 发现。"""
+        from app.services.detector import discover_model_file
+
+        self._make_weights(tmp_path, "v1", {"model.onnx": b"o"})  # 只有更新的 ONNX
+        w2 = self._make_weights(tmp_path, "v2", {"best.pt": b"p"}, age=5000)
+        assert discover_model_file(tmp_path, prefer_onnx=False) == w2 / "best.pt"
+
+    def test_no_candidates_returns_none(self, tmp_path):
+        from app.services.detector import discover_model_file
+
+        assert discover_model_file(tmp_path, prefer_onnx=False) is None
+
+
+class TestCreateDetectorErrors:
+    """后端与权重后缀不匹配时给出可操作的错误，而不是裸异常/晦涩报错。"""
+
+    def test_onnx_backend_with_pt_file(self, tmp_path, catalog):
+        pt = tmp_path / "best.pt"
+        pt.write_bytes(b"stub")
+        settings = Settings(backend="onnx", model_path=str(pt))
+        with pytest.raises(ValueError) as ei:
+            create_detector(settings, catalog)
+        assert "export_model" in str(ei.value)
+
+    def test_ultralytics_backend_with_onnx_file(self, tmp_path, catalog):
+        onnx = tmp_path / "model.onnx"
+        onnx.write_bytes(b"stub")
+        settings = Settings(backend="ultralytics", model_path=str(onnx))
+        with pytest.raises(ValueError) as ei:
+            create_detector(settings, catalog)
+        assert "backend=onnx" in str(ei.value)
+
 
 class _FakeDetector(BaseDetector):
     """按图片尺寸返回预置检测结果的假内层检测器（两阶段测试用）。"""
@@ -318,16 +449,12 @@ class TestSameClassNms:
 class TestTwoStageDetector:
     """两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦 + 坐标逆映射 + 跨裁剪去重）。"""
 
-    @pytest.fixture(scope="class")
-    def catalog_cls(self):
-        return load_class_catalog("configs/classes.yaml")
-
-    def _two_stage(self, catalog_cls, func, **kw):
+    def _two_stage(self, catalog, func, **kw):
         settings = Settings(backend="mock", iou_threshold=0.5, **kw)
-        inner = _FakeDetector(catalog_cls, settings, func)
-        return TwoStageDetector(inner, catalog_cls, settings), inner
+        inner = _FakeDetector(catalog, settings, func)
+        return TwoStageDetector(inner, catalog, settings), inner
 
-    def test_stage_decoupling(self, catalog_cls):
+    def test_stage_decoupling(self, catalog):
         """一阶段只输出大目标（stage 1），小目标被过滤；耗时为两阶段之和。"""
 
         def func(image):
@@ -340,13 +467,13 @@ class TestTwoStageDetector:
                 ]
             return []  # 二阶段裁剪图上无检出
 
-        detector, _ = self._two_stage(catalog_cls, func)
+        detector, _ = self._two_stage(catalog, func)
         dets, ms = detector.detect(Image.new("RGB", (640, 480)))
-        names = [catalog_cls.names[d.class_id] for d in dets]
+        names = [catalog.names[d.class_id] for d in dets]
         assert names == ["suitcase_body", "fixed_handle"]  # 仅 stage 1，按置信度降序
         assert ms > 0
 
-    def test_crop_mapping_back_to_original(self, catalog_cls):
+    def test_crop_mapping_back_to_original(self, catalog):
         """二阶段小目标按裁剪偏移逆映射回原图坐标（含外扩与边界裁剪）。"""
         # 主体框 (100,100,500,400)：bw=400, bh=300，外扩 0.15
         #   cx1 = 100-60=40, cy1 = 100-45=55, cx2 = 500+60=560, cy2 = 400+45=445
@@ -359,12 +486,12 @@ class TestTwoStageDetector:
             # 裁剪图上的小目标（相对坐标），逆映射后应回到 wheel_orig
             return [("suitcase_wheel", 0.9, (120 - 40, 380 - 55, 160 - 40, 420 - 55))]
 
-        detector, _ = self._two_stage(catalog_cls, func)
+        detector, _ = self._two_stage(catalog, func)
         dets, _ = detector.detect(Image.new("RGB", (640, 480)))
-        by_name = {catalog_cls.names[d.class_id]: d for d in dets}
+        by_name = {catalog.names[d.class_id]: d for d in dets}
         assert by_name["suitcase_wheel"].bbox == pytest.approx(wheel_orig)
 
-    def test_cross_crop_dedup(self, catalog_cls):
+    def test_cross_crop_dedup(self, catalog):
         """重叠裁剪区域重复检出同一小目标 -> 同类 NMS 去重后仅保留一个。"""
         # body1 (100,100,400,400) -> crop1 (55,55,445,445) size (390,390)
         # body2 (300,100,600,400) -> crop2 (255,55,640,445) size (385,390)（cx2 受图宽裁剪）
@@ -385,40 +512,40 @@ class TestTwoStageDetector:
                                         target[2] - 255, target[3] - 55))]
             return []
 
-        detector, _ = self._two_stage(catalog_cls, func)
+        detector, _ = self._two_stage(catalog, func)
         dets, _ = detector.detect(Image.new("RGB", (640, 480)))
-        wheels = [d for d in dets if catalog_cls.names[d.class_id] == "suitcase_wheel"]
+        wheels = [d for d in dets if catalog.names[d.class_id] == "suitcase_wheel"]
         assert len(wheels) == 1  # 两个裁剪图各自检出后，逆映射为同一原图位置，同类 NMS 去重
         assert wheels[0].bbox == pytest.approx(target)
 
-    def test_no_body_no_stage2(self, catalog_cls):
+    def test_no_body_no_stage2(self, catalog):
         def func(image):
             return [("suitcase_wheel", 0.9, (10, 10, 30, 30))] if image.size == (640, 480) else []
 
-        detector, _ = self._two_stage(catalog_cls, func)
+        detector, _ = self._two_stage(catalog, func)
         dets, _ = detector.detect(Image.new("RGB", (640, 480)))
         assert dets == []  # 无主体框 -> 不进入二阶段；wheel 又被一阶段过滤
 
-    def test_create_detector_wraps_mock(self, catalog_cls, monkeypatch):
+    def test_create_detector_wraps_mock(self, catalog, monkeypatch):
         monkeypatch.setenv("SUITCASE_BACKEND", "mock")
         monkeypatch.setenv("SUITCASE_TWO_STAGE", "true")
         settings = Settings()
-        detector = create_detector(settings, catalog_cls)
+        detector = create_detector(settings, catalog)
         assert isinstance(detector, TwoStageDetector)
         assert detector.backend == "two-stage(mock)"
         assert detector.model_version == "suitcase-parts-mock-v0"
 
-    def test_two_stage_mock_end_to_end(self, catalog_cls, monkeypatch):
+    def test_two_stage_mock_end_to_end(self, catalog, monkeypatch):
         """mock 内层 + 两阶段包装的完整推理流水线：坐标均在原图范围内。"""
         monkeypatch.setenv("SUITCASE_BACKEND", "mock")
         monkeypatch.setenv("SUITCASE_TWO_STAGE", "true")
         settings = Settings()
-        detector = create_detector(settings, catalog_cls)
+        detector = create_detector(settings, catalog)
         data = run_inference(detector, make_suitcase_image(640, 480))
         assert data["detections"]
         # 分层集合从类别配置推导，类别表增删时不必逐条改测试
-        stage1 = {c.name for c in catalog_cls.classes if c.stage == 1}
-        stage2 = {c.name for c in catalog_cls.classes if c.stage == 2}
+        stage1 = {c.name for c in catalog.classes if c.stage == 1}
+        stage2 = {c.name for c in catalog.classes if c.stage == 2}
         assert stage1 and stage2 and not (stage1 & stage2)
         for det in data["detections"]:
             x1, y1, x2, y2 = det["bbox"]
