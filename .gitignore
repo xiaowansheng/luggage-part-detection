@@ -69,13 +69,17 @@ datasets/**/*.yaml
 # 难例库（含原图，不入库）
 data/
 
-# 模型产物（权重、导出模型不入库，meta 与评估报告入库）
-models/*/weights/
-models/*/dataset.yaml
-# 权重直接放在 models/ 根下时上面几条都不匹配，会漏网
-models/*.pt
-models/*.onnx
-models/*.engine
+# models 目录：保留目录本身（.gitkeep 占位），忽略其中所有内容
+models/**
+!models/.gitkeep
+
+
+# configs 目录：保留目录本身及其基本配置，忽略其中其他内容
+configs/**
+!configs/classes.yaml
+!configs/train.yaml
+
+
 # 根目录权重与导出模型默认不入库
 /*.pt
 /*.onnx
