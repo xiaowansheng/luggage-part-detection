@@ -18,8 +18,8 @@ from __future__ import annotations
 
 from typing import Protocol, Sequence
 
-BODY_CONF_MIN = 0.5
-IOU_TIE_MARGIN = 0.05
+BODY_CONF_MIN = 0.5  # 规则 1：参与关联的主体最低置信度（未达标主体不编号、部件全部 -1）
+IOU_TIE_MARGIN = 0.05  # 规则 3：IoU 差值小于该裕度视为平局，改用「边缘最近」裁决
 
 # 不参与部件归属的类别（设计文档 V1.6 4.5：行李框与背包是容器/独立物，
 # 不参与关联编号——托盘包住箱体不等于托盘属于箱体）。关联启用时它们固定 -1。
@@ -27,6 +27,8 @@ NON_PART_CLASS_NAMES = frozenset({"luggage_tray", "backpack"})
 
 
 class _DetectionLike(Protocol):
+    """关联处理所需的最小检测字段协议（鸭子类型，不与具体检测数据类耦合）。"""
+
     class_id: int
     confidence: float
     bbox: tuple[float, float, float, float]
@@ -47,10 +49,12 @@ def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def center(bbox: Sequence[float]) -> tuple[float, float]:
+    """xyxy 框的中心点坐标。"""
     return (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
 
 
 def point_inside(cx: float, cy: float, box: Sequence[float]) -> bool:
+    """点是否落在 xyxy 框内（含边界）。"""
     return box[0] <= cx <= box[2] and box[1] <= cy <= box[3]
 
 

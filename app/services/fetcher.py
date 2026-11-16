@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # Windows 盘符形如 file:///C:/x.jpg -> strip 后为 /C:/x.jpg，去掉多余前导斜杠
 _DRIVE_PREFIX = re.compile(r"^/([A-Za-z]:[\\/])")
 
-_DOWNLOAD_CHUNK = 64 * 1024
+_DOWNLOAD_CHUNK = 64 * 1024  # 流式下载分块大小（字节）：按块累计大小，超限即中止
 
 
 def _ip_blocked(ip_text: str, allow_private: bool) -> bool:
@@ -81,6 +81,7 @@ def _assert_ref_host_allowed(url: str, settings: Settings) -> None:
     except OSError as exc:
         raise errors.bad_request(f"图片引用主机无法解析: {host} ({exc})") from exc
     allow_private = settings.batch_url_allow_private_ip
+    # getaddrinfo 返回该主机的全部地址（IPv4/IPv6）：逐个过策略，任一命中即整单拒绝
     blocked = sorted(
         {
             info[4][0]
@@ -103,10 +104,15 @@ class _RedirectGuard(urllib.request.HTTPRedirectHandler):
     """重定向每一跳都过同一套地址策略，防止 302 跳到内网/元数据目标。"""
 
     def __init__(self, settings: Settings):
+        """暂存 settings，让每一跳重定向复用与首跳相同的地址策略。"""
         super().__init__()
         self._settings = settings
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """重定向钩子：目标先过协议+地址策略校验，不合规抛 400，跳转即中止。
+
+        抛出的 ApiError 在 _fetch_http 中原样 re-raise，错误码语义与首跳一致。
+        """
         _assert_ref_host_allowed(newurl, self._settings)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -134,6 +140,7 @@ def _fetch_http(ref: str, settings: Settings) -> tuple[str, bytes]:
         )
         opener = urllib.request.build_opener(_RedirectGuard(settings))
         with opener.open(req, timeout=settings.batch_fetch_timeout_seconds) as resp:
+            # 边读边累计大小：超限立即中止下载，不把超大响应整体读入内存
             size = 0
             while True:
                 chunk = resp.read(_DOWNLOAD_CHUNK)
@@ -153,6 +160,7 @@ def _fetch_http(ref: str, settings: Settings) -> tuple[str, bytes]:
     data = b"".join(chunks)
     if not data:
         raise errors.bad_request(f"图片下载内容为空: {ref}")
+    # 文件名取 URL 路径末段（先 URL 解码）；无路径可取时兜底固定名
     filename = Path(unquote(urlparse(ref).path)).name or "download.jpg"
     return filename, data
 
@@ -163,8 +171,10 @@ def _fetch_local(ref: str, settings: Settings) -> tuple[str, bytes]:
         raise errors.bad_request(
             "未配置本地路径白名单（SUITCASE_BATCH_LOCAL_DIR），禁止本地路径引用"
         )
+    # 白名单根目录：resolve 消除 .. 与符号链接，后续 relative_to 判定的是真实路径
     root = resolve_path(settings.batch_local_dir).resolve()
 
+    # file:// URL 先剥前缀，再规整路径开头的斜杠（Windows 盘符处理见 _DRIVE_PREFIX）
     raw = ref
     if raw.startswith("file://"):
         raw = raw[len("file://"):]
@@ -175,6 +185,7 @@ def _fetch_local(ref: str, settings: Settings) -> tuple[str, bytes]:
         path = root / path  # 相对路径一律限制在白名单内解析
     path = path.resolve()
 
+    # resolve 后再校验包含关系：../ 与符号链接等逃逸手段都会在这一步暴露
     try:
         path.relative_to(root)
     except ValueError:

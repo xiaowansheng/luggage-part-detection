@@ -44,15 +44,15 @@ logger = logging.getLogger(__name__)
 # 单图处理函数：filename, image_bytes -> DetectData 字典；失败抛 ApiError（code 即错误码）
 ImageRunner = Callable[[str, bytes], dict]
 
-STATUS_PENDING = "PENDING"
-STATUS_PROCESSING = "PROCESSING"
-STATUS_SUCCESS = "SUCCESS"
-STATUS_PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
-STATUS_FAILED = "FAILED"
-ACTIVE_STATUSES = (STATUS_PENDING, STATUS_PROCESSING)
-FINISHED_STATUSES = (STATUS_SUCCESS, STATUS_PARTIAL_SUCCESS, STATUS_FAILED)
+STATUS_PENDING = "PENDING"  # 已受理、Worker 尚未开始处理
+STATUS_PROCESSING = "PROCESSING"  # Worker 正在逐图拉取/推理
+STATUS_SUCCESS = "SUCCESS"  # 终态：全部图片处理成功
+STATUS_PARTIAL_SUCCESS = "PARTIAL_SUCCESS"  # 终态：部分图片失败，已成功结果保留
+STATUS_FAILED = "FAILED"  # 终态：任务级失败（入队异常/服务重启/运行器崩溃）
+ACTIVE_STATUSES = (STATUS_PENDING, STATUS_PROCESSING)  # 未终态：占用并发额度，重启后统一置 FAILED
+FINISHED_STATUSES = (STATUS_SUCCESS, STATUS_PARTIAL_SUCCESS, STATUS_FAILED)  # 终态：可按 TTL 清理
 
-RESTART_ERROR = "服务重启"
+RESTART_ERROR = "服务重启"  # 重启恢复写入 job.error 的固定原因（客户端凭 job_id 重提）
 
 
 def check_batch_limit(count: int, settings: Settings) -> None:
@@ -67,21 +67,24 @@ def check_batch_limit(count: int, settings: Settings) -> None:
 
 @dataclass
 class BatchJob:
-    job_id: str
-    accepted: int
+    """单个批量任务的完整状态（内存权威态，每次变更经 _persist 落盘 JSON）。"""
+
+    job_id: str  # 任务唯一标识（submit 生成 job-<16位hex>），轮询凭据与状态文件名
+    accepted: int  # 受理图片数（提交时固定为 len(refs)）
     # 提交请求的 request_id（设计文档 7.4：job_id 与 request_id 关联留存供审计）
     request_id: str | None = None
-    created_at: float = field(default_factory=time.time)
-    updated_at: float = field(default_factory=time.time)
-    status: str = STATUS_PENDING
-    total: int = 0
-    processed: int = 0
-    succeeded: int = 0
-    failed: int = 0
-    results: list[dict] = field(default_factory=list)
-    error: str | None = None
+    created_at: float = field(default_factory=time.time)  # 创建时刻（Unix 秒）
+    updated_at: float = field(default_factory=time.time)  # 最近状态变更时刻（Unix 秒），TTL 过期判定依据
+    status: str = STATUS_PENDING  # 当前状态机取值（见模块 docstring）
+    total: int = 0  # 图片总数（当前恒等于 accepted）
+    processed: int = 0  # 已处理数（= succeeded + failed）
+    succeeded: int = 0  # 处理成功数
+    failed: int = 0  # 处理失败数（决定终态 SUCCESS vs PARTIAL_SUCCESS）
+    results: list[dict] = field(default_factory=list)  # 逐图结果（status=ok/failed，失败带 error_code）
+    error: str | None = None  # 任务级失败原因（仅 FAILED 时非空，如「服务重启」）
 
     def to_dict(self) -> dict:
+        """转为轮询响应体；未结束任务 summary/results 置 None，避免半成品被当作最终结果。"""
         finished = self.status in FINISHED_STATUSES
         return {
             "job_id": self.job_id,
@@ -108,17 +111,29 @@ class BatchJob:
 
     @classmethod
     def from_dict(cls, data: dict) -> "BatchJob":
+        """从落盘 JSON 还原任务；忽略状态文件中数据类未定义的字段，字段演进后仍可加载。"""
         known = set(cls.__dataclass_fields__)
         return cls(**{k: v for k, v in data.items() if k in known})
 
 
 class BatchJobManager:
+    """批量任务生命周期管理：提交、并发额度（429）、状态落盘、重启恢复、TTL 清理。
+
+    内存字典是权威态，每次状态变更同步落盘 JSON（batch_state_dir）供重启
+    恢复；单进程假设见模块 docstring。
+    """
+
     def __init__(
         self,
         runner: ImageRunner,
         settings: Settings,
         limiter: asyncio.Semaphore | None = None,
     ):
+        """初始化依赖与状态目录，随即执行一次重启恢复。
+
+        runner：单图处理函数注入点（推理实现由外部传入，便于测试替换）；
+        limiter：与单图接口共享的全局推理信号量，None 表示不限流（测试直连）。
+        """
         self._runner = runner
         self._settings = settings
         self._limiter = limiter  # 全局推理信号量（设计文档 V1.2 7.4）
@@ -131,9 +146,15 @@ class BatchJobManager:
     # -- 状态落盘与恢复 ---------------------------------------------------
 
     def _job_path(self, job_id: str) -> Path:
+        """单个任务状态文件的路径：batch_state_dir/<job_id>.json。"""
         return self._state_dir / f"{job_id}.json"
 
     def _persist(self, job: BatchJob) -> None:
+        """任务状态原子落盘：先写 .tmp 再 os.replace，读侧不会看到半截 JSON。
+
+        写失败仅记 warning 不上抛：状态文件只是重启恢复手段，内存态仍以
+        self._jobs 为准，落盘故障不应拖垮进行中的任务。
+        """
         try:
             self._state_dir.mkdir(parents=True, exist_ok=True)
             path = self._job_path(job.job_id)
@@ -144,6 +165,7 @@ class BatchJobManager:
             logger.warning("批量任务状态落盘失败 job=%s: %s", job.job_id, exc)
 
     def _delete_state(self, job_id: str) -> None:
+        """删除任务状态文件；失败仅记日志——清理路径不应向调用方抛错。"""
         try:
             self._job_path(job_id).unlink(missing_ok=True)
         except Exception as exc:
@@ -156,20 +178,26 @@ class BatchJobManager:
         now = time.time()
         interrupted = 0
         for path in sorted(self._state_dir.glob("*.json")):
+            # 跳过原子写中断残留的 .tmp 半成品（真实状态以 replace 后的 .json 为准）
             if path.suffix == ".tmp":
                 continue
             try:
                 job = BatchJob.from_dict(json.loads(path.read_text(encoding="utf-8")))
             except Exception as exc:
                 logger.warning("批量任务状态文件损坏，已忽略 %s: %s", path.name, exc)
+                # 损坏文件直接删除：无法恢复的状态留着，只会在每次重启重复告警
                 path.unlink(missing_ok=True)
                 continue
+            # 状态迁移（未完成 -> FAILED）：驱动它的协程随旧进程消失，无法续跑；
+            # error 固定为「服务重启」，客户端凭 job_id 重提（可只重提失败子集）
             if job.status in ACTIVE_STATUSES:
                 job.status = STATUS_FAILED
                 job.error = RESTART_ERROR
                 job.updated_at = now
                 interrupted += 1
                 self._persist(job)
+            # 恢复即清理：超过 TTL 的任务（含刚置 FAILED 的）不再载入内存，
+            # 状态文件一并删除，避免状态目录无限膨胀
             if now - job.updated_at > self._settings.job_ttl_seconds:
                 path.unlink(missing_ok=True)
                 continue
@@ -178,8 +206,10 @@ class BatchJobManager:
             logger.warning("服务重启：%d 个未完成批量任务已置为 FAILED", interrupted)
 
     def _purge_expired_locked(self) -> None:
+        """清理超过 TTL 的已结束任务（内存移除 + 状态文件删除）；调用方须已持有 self._lock。"""
         now = time.time()
         ttl = self._settings.job_ttl_seconds
+        # 先拷贝再遍历：循环体内 del 字典元素，直接迭代原字典会 RuntimeError
         for jid, job in list(self._jobs.items()):
             if job.status in FINISHED_STATUSES and now - job.updated_at > ttl:
                 del self._jobs[jid]
@@ -188,6 +218,7 @@ class BatchJobManager:
     # -- 内部工具 ---------------------------------------------------------
 
     def _active_count(self) -> int:
+        """当前占用并发额度的任务数（PENDING/PROCESSING）；超过 batch_max_active_jobs 时提交报 429。"""
         return sum(1 for j in self._jobs.values() if j.status in ACTIVE_STATUSES)
 
     # -- 对外接口 ---------------------------------------------------------
@@ -200,6 +231,7 @@ class BatchJobManager:
                 raise errors.bad_request("图片引用列表包含空值")
         async with self._lock:
             self._purge_expired_locked()
+            # 额度检查与任务登记同持一把锁：并发提交不会双双通过后超卖额度
             if self._active_count() >= self._settings.batch_max_active_jobs:
                 raise errors.too_many_requests(
                     f"并发批量任务已达上限 {self._settings.batch_max_active_jobs}，请稍后重试"
@@ -209,8 +241,11 @@ class BatchJobManager:
                 job_id=job_id, accepted=len(refs), total=len(refs), request_id=request_id
             )
             self._jobs[job_id] = job
+            # 先落盘再启动 Worker：进程若在 create_task 前崩溃，重启恢复仍能
+            # 找到该任务并置 FAILED，而不是任务凭空消失、客户端无限轮询
             self._persist(job)
 
+        # 锁外启动 Worker 协程：锁内只做登记与落盘，避免拖慢并发的提交/轮询
         task = asyncio.create_task(self._run(job, refs))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -221,6 +256,7 @@ class BatchJobManager:
         return job_id
 
     async def _run_one(self, filename: str, image_bytes: bytes) -> dict:
+        """单图推理：与单图接口共享全局推理信号量，线程池执行避免阻塞事件循环。"""
         if self._limiter is not None:
             async with self._limiter:
                 return await asyncio.to_thread(self._runner, filename, image_bytes)
@@ -232,6 +268,12 @@ class BatchJobManager:
         await asyncio.to_thread(self._persist, job)
 
     async def _run(self, job: BatchJob, refs: list[str]) -> None:
+        """Worker 主流程：逐图拉取+推理并逐图落盘，终态收敛 SUCCESS / PARTIAL_SUCCESS / FAILED。
+
+        逐图失败只记入 results（独立错误码）不中断任务；仅任务级异常才整体
+        置 FAILED，保证已成功图片的结果始终保留。
+        """
+        # 状态迁移 PENDING -> PROCESSING 并立即落盘：客户端首图完成前即可轮询到「处理中」
         job.status = STATUS_PROCESSING
         job.updated_at = time.time()
         await self._persist_async(job)
@@ -277,6 +319,8 @@ class BatchJobManager:
                 job.results.append(result)
                 job.processed += 1
                 job.updated_at = time.time()
+                # 每图处理完即落盘：进程崩溃时进度不回退；重启置 FAILED 后，
+                # 客户端仍能读到已成功子集，仅重提失败图片
                 await self._persist_async(job)
         except Exception as exc:  # 任务级异常（如运行器本身崩溃）
             job.status = STATUS_FAILED
@@ -296,6 +340,7 @@ class BatchJobManager:
         )
 
     def get(self, job_id: str) -> BatchJob | None:
+        """按 job_id 查任务；未登记或已过期清理返回 None（接口层据此回 404）。"""
         return self._jobs.get(job_id)
 
     async def purge_expired(self) -> int:
