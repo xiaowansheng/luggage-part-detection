@@ -318,6 +318,9 @@
   .bi-x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 2px; flex: none; }
   .bi-x:hover { color: var(--danger); }
   .bi-x[disabled] { opacity: .4; cursor: not-allowed; }
+  .batch-item.current { border-color: var(--accent); background: var(--accent-soft); }
+  tr.batch-row.current { background: var(--accent-soft); }
+  tr.batch-row.current td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
   tr.batch-row { cursor: pointer; }
   .cls-cell { display: flex; flex-wrap: wrap; gap: 3px 10px; }
 
@@ -354,6 +357,10 @@
   .lb-seg { display: flex; gap: 2px; background: rgba(255,255,255,.10); border-radius: 7px; padding: 2px; }
   .lb-seg-btn { padding: 3px 10px; border: 0; border-radius: 5px; background: none; color: #cbd2d9; cursor: pointer; font-size: 12px; }
   .lb-seg-btn.active { background: rgba(255,255,255,.22); color: #fff; font-weight: 600; }
+  .lb-nav { display: flex; align-items: center; gap: 8px; }
+  .lb-pos { font-family: var(--mono); font-size: 12px; color: #e5e7eb; background: rgba(255,255,255,.10); padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+  .lb-pos b { color: #93c5fd; font-weight: 600; }
+  .lb-btn[disabled] { opacity: .35; cursor: not-allowed; }
   .lb-zoom { display: flex; align-items: center; gap: 6px; margin-left: auto; }
   .lb-btn {
     min-width: 26px; height: 26px; padding: 0 7px; border-radius: 6px;
@@ -662,6 +669,11 @@
 <div id="lightbox" hidden>
   <div class="lb-bar">
     <span class="lb-title" id="lbTitle">—</span>
+    <div class="lb-nav" id="lbNav" hidden>
+      <button class="lb-btn" id="lbPrev" title="上一张（←）">‹ 上一张</button>
+      <span class="lb-pos" id="lbPos">1 / 1</span>
+      <button class="lb-btn" id="lbNext" title="下一张（→）">下一张 ›</button>
+    </div>
     <div class="lb-seg" id="lbModeWrap">
       <button class="lb-seg-btn" id="lbModeResult" title="叠加 GT 与预测框">结果图</button>
       <button class="lb-seg-btn" id="lbModeOrig" title="只看原始图片">原图</button>
@@ -712,8 +724,10 @@ const state = {
   dsLimit: 48,
   dsTotal: 0,
   viewToken: 0,          // 查看器载图令牌：连点批量结果行时只让最后一次生效
+  currentBatchItem: null, // 当前画布正在看的批量项（高亮 + 查看器上一张/下一张）
+  dsPageItems: [],        // 数据集页签当前页的图片列表（⤢ 查看器在本页内导航）
   batch: { items: [], running: false, abort: false },
-  lb: { open: false, img: null, gt: null, dets: [], mode: "result", allowMode: true, allowPred: true, userScale: null, fitScale: 1, panX: null, panY: null, dragging: false, lastX: 0, lastY: 0, token: 0 },
+  lb: { open: false, img: null, gt: null, dets: [], mode: "result", allowMode: true, allowPred: true, userScale: null, fitScale: 1, panX: null, panY: null, dragging: false, lastX: 0, lastY: 0, token: 0, nav: null },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -1032,6 +1046,9 @@ async function setImageFromFile(file) {
   state.datasetPath = "";
   state.sourceKind = "upload";
   state.gt = null;
+  state.currentBatchItem = null;
+  renderBatchQueue();
+  renderBatchCard();
   resetResult();
   $("#sourceLine").textContent = `上传：${file.name}`;
   try {
@@ -1049,6 +1066,9 @@ async function setImageFromDataset(path) {
   state.datasetPath = path;
   state.sourceKind = "dataset";
   state.gt = null;
+  state.currentBatchItem = null;
+  renderBatchQueue();
+  renderBatchCard();
   resetResult();
   $("#sourceLine").textContent = `数据集：${path}`;
   try {
@@ -1133,6 +1153,9 @@ function applyResult(data) {
 async function viewBatchItem(item) {
   const token = ++state.viewToken;
   state.gt = null;
+  state.currentBatchItem = item;
+  renderBatchQueue();
+  renderBatchCard();
   resetResult();
   try {
     if (item.kind === "dataset") {
@@ -1150,13 +1173,14 @@ async function viewBatchItem(item) {
     }
   } catch (err) {
     toast(err.message, true);
-    return;
+    return false;
   }
-  if (token !== state.viewToken) return;  // 期间用户又点了别的图
+  if (token !== state.viewToken) return false;  // 期间用户又点了别的图
   updateSourceActions();
   renderCanvas();
   if (item.kind === "dataset") loadGT(item.path);
   if (item.status === "done" && item.payload) applyResult(item.payload);
+  return true;
 }
 
 function renderBatchQueue() {
@@ -1176,7 +1200,8 @@ function renderBatchQueue() {
     const st = it.status === "done" && it.payload
       ? `${(it.payload.result.detections || []).length} 框` : statusText[it.status];
     const title = it.error ? `${it.name}（${it.error}）` : it.name;
-    return `<div class="batch-item st-${it.status}" data-idx="${idx}" title="${escapeHtml(title)}">
+    const cur = it === state.currentBatchItem ? " current" : "";
+    return `<div class="batch-item${cur} st-${it.status}" data-idx="${idx}" title="${escapeHtml(title)}">
       <span class="dot-b"></span>
       <span class="bi-name">${idx + 1}. ${escapeHtml(it.name)}</span>
       <span class="bi-st">${st}</span>
@@ -1370,7 +1395,8 @@ function renderBatchCard() {
       }
     }
     const errAttr = it.error ? ` title="${escapeHtml(it.error)}"` : "";
-    return `<tr class="batch-row" data-idx="${idx}"${errAttr}>
+    const cur = it === state.currentBatchItem ? " current" : "";
+    return `<tr class="batch-row${cur}" data-idx="${idx}"${errAttr}>
       <td class="num">${idx + 1}</td>
       <td class="mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis"${errAttr}>${escapeHtml(it.name)}</td>
       <td><span class="badge ${badgeMap[it.status]}">${badgeMap[it.status]}</span></td>
@@ -1680,11 +1706,14 @@ function openLightbox(opts) {
   lb.userScale = null;   // 打开时默认适应窗口
   lb.panX = null;        // null = 首次渲染时居中落位
   lb.panY = null;
+  lb.nav = opts.nav || null;
   $("#lbTitle").textContent = opts.title || "";
   $("#lbGt").checked = opts.showGt !== false;
   $("#lbPred").checked = true;
   syncLightboxControls();
+  syncLightboxNav();
   $("#lightbox").hidden = false;
+  lbClearCanvas();  // 切图先清屏：新图就位前不留上一张的画面
   const p = opts.image ? Promise.resolve(opts.image) : loadImage(opts.imageUrl);
   p.then((img) => {
     if (!lb.open || lb.token !== token) return;
@@ -1702,6 +1731,7 @@ function closeLightbox() {
   lb.img = null;
   lb.gt = null;
   lb.dets = [];
+  lb.nav = null;
   $("#lightbox").hidden = true;
 }
 
@@ -1725,6 +1755,70 @@ function lbSetMode(mode) {
 
 $("#lbModeResult").addEventListener("click", () => lbSetMode("result"));
 $("#lbModeOrig").addEventListener("click", () => lbSetMode("orig"));
+
+/* 上一张 / 下一张：批量上下文在批量队列里翻，数据集 ⤢ 在当前页内翻 */
+function lbClearCanvas() {
+  lbCtx.setTransform(1, 0, 0, 1, 0, 0);
+  lbCtx.clearRect(0, 0, lbCanvas.width, lbCanvas.height);
+  $("#lbPct").textContent = "…";
+}
+
+function syncLightboxNav() {
+  const nav = state.lb.nav;
+  $("#lbNav").hidden = !nav;
+  if (!nav) return;
+  $("#lbPos").innerHTML = `<b>${nav.index + 1}</b> / ${nav.total}${nav.suffix || ""}`;
+  $("#lbPrev").disabled = nav.index <= 0;
+  $("#lbNext").disabled = nav.index >= nav.total - 1;
+}
+
+function lbGo(delta) {
+  const nav = state.lb.nav;
+  if (!nav || state.lb.dragging) return;
+  const target = nav.index + delta;
+  if (target < 0 || target >= nav.total) return;
+  lbClearCanvas();
+  nav.go(target);
+}
+
+function batchNavFor(item) {
+  const items = state.batch.items;
+  const index = items.indexOf(item);
+  if (index < 0) return null;
+  return {
+    index,
+    total: items.length,
+    suffix: "",
+    go: (i) => {
+      const it = state.batch.items[i];
+      if (!it) return;
+      // 先把新图载入主画布，再按当前模式重开查看器（保持结果图/原图状态）
+      viewBatchItem(it).then((ok) => {
+        if (ok === false) lbClearCanvas();
+        else openLightboxForCurrent(state.lb.mode);
+      });
+    },
+  };
+}
+
+function datasetNavFor(path) {
+  const items = state.dsPageItems || [];
+  const index = items.findIndex((it) => it.path === path);
+  if (index < 0) return null;
+  return {
+    index,
+    total: items.length,
+    suffix: " · 本页",
+    go: (i) => {
+      const it = items[i];
+      if (!it) return;
+      openDatasetLightbox(it.path);
+    },
+  };
+}
+
+$("#lbPrev").addEventListener("click", () => lbGo(-1));
+$("#lbNext").addEventListener("click", () => lbGo(1));
 
 function renderLightbox() {
   const lb = state.lb;
@@ -1843,6 +1937,10 @@ function openLightboxForCurrent(mode) {
     toast("先选择一张图片");
     return;
   }
+  // 批量项在批量队列里翻页，单图/数据集样本在数据集当前页内翻页
+  const nav = state.currentBatchItem
+    ? batchNavFor(state.currentBatchItem)
+    : state.sourceKind === "dataset" ? datasetNavFor(state.datasetPath) : null;
   openLightbox({
     title: state.sourceKind === "dataset" ? state.datasetPath : state.file ? state.file.name : "",
     image: state.image,
@@ -1852,12 +1950,13 @@ function openLightboxForCurrent(mode) {
     allowMode: true,
     mode: mode,
     showGt: $("#chkGT").checked,
+    nav: nav,
   });
 }
 
 // 数据集页签直接放大看原图（GT 虚线叠加，便于挑样本 / 查标注）
 function openDatasetLightbox(path) {
-  openLightbox({ title: path, imageUrl: datasetImageUrl(path), allowPred: false, allowMode: false });
+  openLightbox({ title: path, imageUrl: datasetImageUrl(path), allowPred: false, allowMode: false, nav: datasetNavFor(path) });
   const token = state.lb.token;
   api(`/api/v1/debug/dataset/label?path=${encodeURIComponent(path)}`)
     .then((label) => {
@@ -1875,6 +1974,12 @@ $("#btnOrigView").addEventListener("click", () => openLightboxForCurrent("orig")
 canvas.addEventListener("dblclick", () => openLightboxForCurrent());
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.lb.open) closeLightbox();
+  // ←/→ 在查看器里翻上一张/下一张（焦点在输入控件时不抢按键）
+  if (!state.lb.open || !state.lb.nav) return;
+  const tag = document.activeElement && document.activeElement.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (e.key === "ArrowLeft") lbGo(-1);
+  else if (e.key === "ArrowRight") lbGo(1);
 });
 
 /* ------------------------------------------------------------------ *
@@ -2022,6 +2127,7 @@ async function loadDataset() {
   try {
     const data = await api(`/api/v1/debug/dataset/images?${params}`);
     state.dsTotal = data.total;
+    state.dsPageItems = data.items;
     renderDataset(data);
   } catch (err) {
     toast(`读取数据集失败：${err.message}`, true);
