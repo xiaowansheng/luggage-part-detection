@@ -300,6 +300,9 @@
 
   /* ---- 批量队列 / 批量结果 ---- */
   .canvas-tools { display: flex; gap: 6px; align-items: center; }
+  .canvas-nav { display: flex; align-items: center; gap: 4px; }
+  .cv-pos { font-family: var(--mono); font-size: 11.5px; color: var(--muted); padding: 0 2px; white-space: nowrap; }
+  .cv-pos b { color: var(--accent); font-weight: 600; }
   .batch-list { display: flex; flex-direction: column; gap: 5px; max-height: 190px; overflow: auto; }
   .batch-item {
     display: flex; align-items: center; gap: 7px; padding: 5px 7px;
@@ -370,9 +373,23 @@
   .lb-btn:hover { background: rgba(255,255,255,.18); }
   .lb-pct { min-width: 46px; text-align: center; font-size: 12px; color: #e5e7eb; font-family: var(--mono); }
   .lb-close { margin-left: 2px; }
-  .lb-stage { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
-  .lb-stage.dragging { cursor: grabbing; }
-  #lbCanvas { position: absolute; inset: 0; display: block; }
+  .lb-stage { flex: 1; display: flex; overflow: hidden; user-select: none; }
+  .lb-overview {
+    width: 300px; flex: none; position: relative; overflow: hidden;
+    cursor: crosshair; touch-action: none;
+    border-right: 1px solid rgba(255,255,255,.08);
+  }
+  .lb-mag { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
+  .lb-mag.dragging { cursor: grabbing; }
+  .lb-overview, .lb-mag {
+    background:
+      linear-gradient(45deg, #20242a 25%, transparent 25%) -10px 0/20px 20px,
+      linear-gradient(-45deg, #20242a 25%, transparent 25%) -10px 0/20px 20px,
+      linear-gradient(45deg, transparent 75%, #20242a 75%) -10px 0/20px 20px,
+      linear-gradient(-45deg, transparent 75%, #20242a 75%) -10px 0/20px 20px,
+      #171a1f;
+  }
+  .lb-overview canvas, #lbCanvas { position: absolute; inset: 0; display: block; }
 
   /* ---- toast ---- */
   #toast {
@@ -486,8 +503,13 @@
             <div class="legend" id="legend"></div>
             <div class="timing" id="timing"></div>
             <div class="canvas-tools">
-              <button class="btn small" id="btnOrigView" title="放大查看原始图片（无检测框，不新开窗口）">原图</button>
-              <button class="btn small" id="btnZoomView" title="放大查看（双击画布同样生效）">⤢ 放大</button>
+              <div class="canvas-nav" id="canvasNav" hidden>
+                <button class="btn small" id="cvPrev" title="上一张（←）">‹</button>
+                <span class="cv-pos" id="cvPos"><b>1</b>/1</span>
+                <button class="btn small" id="cvNext" title="下一张（→）">›</button>
+              </div>
+              <button class="btn small" id="btnOrigView" title="放大预览原始图片（无检测框，不新开窗口）">原图</button>
+              <button class="btn small" id="btnZoomView" title="展开放大预览（双击画布同样生效）">⤢ 放大</button>
             </div>
           </div>
           <div class="canvas-wrap" id="canvasWrap">
@@ -690,7 +712,12 @@
     <button class="lb-btn" id="lbClose" title="关闭（Esc）">✕</button>
   </div>
   <div class="lb-stage" id="lbStage">
-    <canvas id="lbCanvas"></canvas>
+    <div class="lb-overview" id="lbOverview">
+      <canvas id="lbOverviewCanvas"></canvas>
+    </div>
+    <div class="lb-mag" id="lbMag">
+      <canvas id="lbCanvas"></canvas>
+    </div>
   </div>
 </div>
 
@@ -724,10 +751,11 @@ const state = {
   dsLimit: 48,
   dsTotal: 0,
   viewToken: 0,          // 查看器载图令牌：连点批量结果行时只让最后一次生效
-  currentBatchItem: null, // 当前画布正在看的批量项（高亮 + 查看器上一张/下一张）
-  dsPageItems: [],        // 数据集页签当前页的图片列表（⤢ 查看器在本页内导航）
+  currentBatchItem: null, // 当前画布正在看的批量项（高亮 + 上一张/下一张导航）
+  dsPageItems: [],        // 数据集页签当前页的图片列表（查看器/画布在本页内导航）
+  canvasNav: null,        // 主界面画布的上一张/下一张导航上下文
   batch: { items: [], running: false, abort: false },
-  lb: { open: false, img: null, gt: null, dets: [], mode: "result", allowMode: true, allowPred: true, userScale: null, fitScale: 1, panX: null, panY: null, dragging: false, lastX: 0, lastY: 0, token: 0, nav: null },
+  lb: { open: false, img: null, gt: null, dets: [], mode: "result", allowMode: true, allowPred: true, scale: null, cx: null, cy: null, dragging: false, lastX: 0, lastY: 0, token: 0, nav: null },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -739,6 +767,10 @@ const logView = $("#logView");
 const lbStage = $("#lbStage");
 const lbCanvas = $("#lbCanvas");
 const lbCtx = lbCanvas.getContext("2d");
+const lbOverview = $("#lbOverview");
+const lbOverviewCanvas = $("#lbOverviewCanvas");
+const octx = lbOverviewCanvas.getContext("2d");
+const lbMag = $("#lbMag");
 
 // 上传图片的 objectURL 缓存：同一 File 多处复用（画布 / lightbox / 新标签原图）
 const objectUrls = new Map();
@@ -1047,6 +1079,7 @@ async function setImageFromFile(file) {
   state.sourceKind = "upload";
   state.gt = null;
   state.currentBatchItem = null;
+  syncCanvasNav();
   renderBatchQueue();
   renderBatchCard();
   resetResult();
@@ -1067,6 +1100,7 @@ async function setImageFromDataset(path) {
   state.sourceKind = "dataset";
   state.gt = null;
   state.currentBatchItem = null;
+  syncCanvasNav();
   renderBatchQueue();
   renderBatchCard();
   resetResult();
@@ -1154,6 +1188,7 @@ async function viewBatchItem(item) {
   const token = ++state.viewToken;
   state.gt = null;
   state.currentBatchItem = item;
+  syncCanvasNav();
   renderBatchQueue();
   renderBatchCard();
   resetResult();
@@ -1220,6 +1255,7 @@ $("#batchList").addEventListener("click", (e) => {
     state.batch.items.splice(idx, 1);
     renderBatchQueue();
     renderBatchCard();
+    syncCanvasNav();
     return;
   }
   viewBatchItem(state.batch.items[idx]);
@@ -1231,6 +1267,7 @@ $("#btnBatchClear").addEventListener("click", () => {
     return;
   }
   state.batch.items = [];
+  syncCanvasNav();
   renderBatchQueue();
   renderBatchCard();
 });
@@ -1569,20 +1606,23 @@ $("#legend").addEventListener("click", (e) => {
   renderDetections();
 });
 
-/* 画框的公共实现：主画布（适应窗口）与放大查看器（自由缩放/平移）共用。
+/* 画框的公共实现：主画布（适应窗口）、概览窗格与放大窗格共用。
    scale 为 CSS 像素 / 原图像素；(dx, dy) 为图片左上角在画布内的偏移；
-   hidden 传图例筛选的隐藏类别集合，放大查看器传 null 表示全画。 */
+   hidden 传图例筛选的隐藏类别集合，概览/放大传 null 表示全画；
+   styleScale 用于「外层 transform 还会再缩放」的窗格（放大窗格），
+   让线宽/虚线/字号在屏幕上保持恒定大小。 */
 function drawScene(c2d, img, scale, dx, dy, opts) {
   const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
   c2d.drawImage(img, dx, dy, w, h);
   const hidden = opts.hidden || null;
+  const ss = opts.styleScale || 1;
 
   // GT：虚线，先画在底层
   if (opts.showGt && opts.gt && opts.gt.boxes) {
     c2d.save();
-    c2d.setLineDash([5, 4]);
-    c2d.lineWidth = 1.5;
-    c2d.font = "10px ui-monospace, monospace";
+    c2d.setLineDash([5 * ss, 4 * ss]);
+    c2d.lineWidth = 1.5 * ss;
+    c2d.font = `${10 * ss}px ui-monospace, monospace`;
     for (const box of opts.gt.boxes) {
       if (hidden && hidden.has(box.class_id)) continue;
       const meta = classMeta(box.class_id);
@@ -1595,9 +1635,9 @@ function drawScene(c2d, img, scale, dx, dy, opts) {
       const label = `GT ${meta.name}`;
       const tw = c2d.measureText(label).width;
       c2d.fillStyle = "rgba(255,255,255,.86)";
-      c2d.fillRect(x1, Math.max(dy, y1 - 13), tw + 6, 13);
+      c2d.fillRect(x1, Math.max(dy, y1 - 13 * ss), tw + 6 * ss, 13 * ss);
       c2d.fillStyle = rgba(meta.color, 1);
-      c2d.fillText(label, x1 + 3, Math.max(dy + 9, y1 - 3));
+      c2d.fillText(label, x1 + 3 * ss, Math.max(dy + 9 * ss, y1 - 3 * ss));
     }
     c2d.restore();
   }
@@ -1608,20 +1648,20 @@ function drawScene(c2d, img, scale, dx, dy, opts) {
     const meta = classMeta(det.class_id);
     const x1 = dx + det.bbox[0] * scale, y1 = dy + det.bbox[1] * scale;
     const x2 = dx + det.bbox[2] * scale, y2 = dy + det.bbox[3] * scale;
-    c2d.lineWidth = 2;
+    c2d.lineWidth = 2 * ss;
     c2d.strokeStyle = rgb(meta.color);
     c2d.strokeRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
 
     const label = `${meta.name} ${det.confidence.toFixed(2)}`;
-    c2d.font = "11px ui-monospace, monospace";
+    c2d.font = `${11 * ss}px ui-monospace, monospace`;
     const tw = c2d.measureText(label).width;
-    const lh = 15;
+    const lh = 15 * ss;
     let ly = y1 - lh;
     if (ly < dy) ly = y2;  // 顶部放不下时贴框底
     c2d.fillStyle = rgb(meta.color);
-    c2d.fillRect(x1, ly, tw + 8, lh);
+    c2d.fillRect(x1, ly, tw + 8 * ss, lh);
     c2d.fillStyle = "#fff";
-    c2d.fillText(label, x1 + 4, ly + 11);
+    c2d.fillText(label, x1 + 4 * ss, ly + 11 * ss);
   }
 }
 
@@ -1690,7 +1730,10 @@ canvas.addEventListener("mousemove", (e) => {
 canvas.addEventListener("mouseleave", () => { $("#tooltip").hidden = true; });
 
 /* ------------------------------------------------------------------ *
- * 放大查看（lightbox）：滚轮缩放（鼠标为锚）/ 拖拽平移 / 1:1 与适应窗口
+ * 放大预览（lightbox）：左侧概览 + 右侧放大镜
+ *   概览图上鼠标指哪，右侧就放大哪（跟随鼠标位置）；
+ *   放大窗格内拖拽平移，滚轮以鼠标下的图像点为锚缩放；
+ *   GT / 预测框两窗格同步绘制，结果图 / 原图模式切换
  * ------------------------------------------------------------------ */
 function openLightbox(opts) {
   const lb = state.lb;
@@ -1703,9 +1746,9 @@ function openLightbox(opts) {
   lb.mode = opts.mode === "orig" ? "orig" : "result";
   lb.allowMode = opts.allowMode !== false;
   lb.allowPred = !!opts.allowPred;
-  lb.userScale = null;   // 打开时默认适应窗口
-  lb.panX = null;        // null = 首次渲染时居中落位
-  lb.panY = null;
+  lb.scale = null;   // 首次渲染按放大窗格尺寸取默认倍率
+  lb.cx = null;
+  lb.cy = null;
   lb.nav = opts.nav || null;
   $("#lbTitle").textContent = opts.title || "";
   $("#lbGt").checked = opts.showGt !== false;
@@ -1756,10 +1799,14 @@ function lbSetMode(mode) {
 $("#lbModeResult").addEventListener("click", () => lbSetMode("result"));
 $("#lbModeOrig").addEventListener("click", () => lbSetMode("orig"));
 
-/* 上一张 / 下一张：批量上下文在批量队列里翻，数据集 ⤢ 在当前页内翻 */
+/* 上一张 / 下一张：批量上下文在批量队列里翻，数据集样本在当前页内翻。
+   load(i)：把第 i 张载入主画布（主界面 ‹ › 用）；
+   lbLoad(i)：查看器内的翻页动作（按来源决定是否重开查看器）。 */
 function lbClearCanvas() {
-  lbCtx.setTransform(1, 0, 0, 1, 0, 0);
-  lbCtx.clearRect(0, 0, lbCanvas.width, lbCanvas.height);
+  for (const [cv, c] of [[lbCanvas, lbCtx], [lbOverviewCanvas, octx]]) {
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, cv.width, cv.height);
+  }
   $("#lbPct").textContent = "…";
 }
 
@@ -1778,7 +1825,7 @@ function lbGo(delta) {
   const target = nav.index + delta;
   if (target < 0 || target >= nav.total) return;
   lbClearCanvas();
-  nav.go(target);
+  nav.lbLoad(target);
 }
 
 function batchNavFor(item) {
@@ -1789,19 +1836,15 @@ function batchNavFor(item) {
     index,
     total: items.length,
     suffix: "",
-    go: (i) => {
-      const it = state.batch.items[i];
-      if (!it) return;
-      // 先把新图载入主画布，再按当前模式重开查看器（保持结果图/原图状态）
-      viewBatchItem(it).then((ok) => {
-        if (ok === false) lbClearCanvas();
-        else openLightboxForCurrent(state.lb.mode);
-      });
-    },
+    load: (i) => viewBatchItem(items[i]),
+    lbLoad: (i) => viewBatchItem(items[i]).then((ok) => {
+      if (ok === false) lbClearCanvas();
+      else openLightboxForCurrent(state.lb.mode);
+    }),
   };
 }
 
-function datasetNavFor(path) {
+function datasetMainNavFor(path) {
   const items = state.dsPageItems || [];
   const index = items.findIndex((it) => it.path === path);
   if (index < 0) return null;
@@ -1809,82 +1852,139 @@ function datasetNavFor(path) {
     index,
     total: items.length,
     suffix: " · 本页",
-    go: (i) => {
-      const it = items[i];
-      if (!it) return;
-      openDatasetLightbox(it.path);
-    },
+    load: (i) => setImageFromDataset(items[i].path),
+    lbLoad: (i) => setImageFromDataset(items[i].path).then(() => openLightboxForCurrent(state.lb.mode)),
+  };
+}
+
+function datasetPreviewNavFor(path) {
+  const items = state.dsPageItems || [];
+  const index = items.findIndex((it) => it.path === path);
+  if (index < 0) return null;
+  return {
+    index,
+    total: items.length,
+    suffix: " · 本页",
+    lbLoad: (i) => openDatasetLightbox(items[i].path),
   };
 }
 
 $("#lbPrev").addEventListener("click", () => lbGo(-1));
 $("#lbNext").addEventListener("click", () => lbGo(1));
 
-function renderLightbox() {
+function lbOverlayOpts() {
   const lb = state.lb;
-  if (!lb.open || !lb.img) return;
-  const dpr = window.devicePixelRatio || 1;
-  const vw = lbStage.clientWidth, vh = lbStage.clientHeight;
-  if (!vw || !vh) return;
-  const bw = Math.round(vw * dpr), bh = Math.round(vh * dpr);
-  if (lbCanvas.width !== bw || lbCanvas.height !== bh) {
-    lbCanvas.width = bw;
-    lbCanvas.height = bh;
-  }
-  const iw = lb.img.naturalWidth, ih = lb.img.naturalHeight;
-  lb.fitScale = Math.min((vw - 24) / iw, (vh - 24) / ih, 1);
-  const scale = lb.userScale ?? lb.fitScale;
-  const w = iw * scale, h = ih * scale;
-  // panX/panY 为 null 表示「居中落位」；拖拽范围：图大于视口时贴边钳制，
-  // 图小于视口时允许在左右/上下留白内滑动——拖拽始终有反馈，不会感觉锁死
-  if (lb.panX === null) lb.panX = (vw - w) / 2;
-  if (lb.panY === null) lb.panY = (vh - h) / 2;
-  const clampPan = (p, content, view) => {
-    const lo = Math.min(0, view - content), hi = Math.max(0, view - content);
-    return Math.min(hi, Math.max(lo, p));
-  };
-  lb.panX = clampPan(lb.panX, w, vw);
-  lb.panY = clampPan(lb.panY, h, vh);
-  $("#lbPct").textContent = `${Math.round(scale * 100)}%`;
-  lbCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  lbCtx.clearRect(0, 0, vw, vh);
   const overlays = lb.mode === "result";  // 原图模式只画图片本身
-  drawScene(lbCtx, lb.img, scale, lb.panX, lb.panY, {
+  return {
     gt: lb.gt,
     dets: lb.dets,
     showGt: overlays && $("#lbGt").checked && !!lb.gt,
     showPred: overlays && !$("#lbPredWrap").hidden && $("#lbPred").checked,
-    hidden: null,  // 放大视图用于细查，显示全部类别的框
+    hidden: null,  // 查看/放大用于细查，显示全部类别的框
+  };
+}
+
+function lbClampCenter() {
+  const lb = state.lb;
+  if (!lb.img || !lb.scale) return;
+  const mw = lbMag.clientWidth, mh = lbMag.clientHeight;
+  const iw = lb.img.naturalWidth, ih = lb.img.naturalHeight;
+  const hx = mw / (2 * lb.scale), hy = mh / (2 * lb.scale);
+  // 视口始终落在图片范围内：图比视口小时固定居中，图比视口大时贴边钳制
+  lb.cx = iw > 2 * hx ? Math.min(iw - hx, Math.max(hx, lb.cx)) : iw / 2;
+  lb.cy = ih > 2 * hy ? Math.min(ih - hy, Math.max(hy, lb.cy)) : ih / 2;
+}
+
+let lbRaf = 0;
+function lbScheduleRender() {
+  if (lbRaf) return;
+  lbRaf = requestAnimationFrame(() => {
+    lbRaf = 0;
+    renderLightbox();
   });
 }
 
-function lbZoomAt(cx, cy, factor) {
+function renderLightbox() {
   const lb = state.lb;
-  if (!lb.img) return;
-  const cur = lb.userScale ?? lb.fitScale;
-  const next = Math.min(8, Math.max(0.02, cur * factor));
-  const ix = (cx - lb.panX) / cur;
-  const iy = (cy - lb.panY) / cur;
-  lb.userScale = next;
-  lb.panX = cx - ix * next;
-  lb.panY = cy - iy * next;
-  renderLightbox();
+  if (!lb.open || !lb.img) return;
+  const dpr = window.devicePixelRatio || 1;
+  const ovW = lbOverview.clientWidth, ovH = lbOverview.clientHeight;
+  const mw = lbMag.clientWidth, mh = lbMag.clientHeight;
+  if (!ovW || !ovH || !mw || !mh) return;
+  const iw = lb.img.naturalWidth, ih = lb.img.naturalHeight;
+  const magFit = Math.min(mw / iw, mh / ih);
+  if (lb.scale === null || lb.scale === undefined) lb.scale = Math.min(8, Math.max(1, 2 * magFit));
+  if (lb.cx === null || lb.cx === undefined) lb.cx = iw / 2;
+  if (lb.cy === null || lb.cy === undefined) lb.cy = ih / 2;
+  lbClampCenter();
+  const opts = lbOverlayOpts();
+
+  // 概览窗格：整图适应 + 视口指示框（指示右侧正在放大的区域）
+  lb.ovScale = Math.min((ovW - 16) / iw, (ovH - 16) / ih, 1);
+  lb.ovDX = (ovW - iw * lb.ovScale) / 2;
+  lb.ovDY = (ovH - ih * lb.ovScale) / 2;
+  sizeCanvas(lbOverviewCanvas, ovW, ovH, dpr);
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  octx.clearRect(0, 0, ovW, ovH);
+  drawScene(octx, lb.img, lb.ovScale, lb.ovDX, lb.ovDY, opts);
+  const vw = mw / lb.scale, vh = mh / lb.scale;  // 放大窗格看到的图像范围（图像像素）
+  const rx = lb.ovDX + (lb.cx - vw / 2) * lb.ovScale;
+  const ry = lb.ovDY + (lb.cy - vh / 2) * lb.ovScale;
+  octx.lineWidth = 3;
+  octx.strokeStyle = "rgba(0,0,0,.55)";
+  octx.strokeRect(rx, ry, vw * lb.ovScale, vh * lb.ovScale);
+  octx.lineWidth = 1.5;
+  octx.strokeStyle = "rgba(255,255,255,.95)";
+  octx.strokeRect(rx, ry, vw * lb.ovScale, vh * lb.ovScale);
+
+  // 放大窗格：以 (cx, cy) 为中心、scale 为倍率；框线/字号按 styleScale 保持屏幕恒定
+  sizeCanvas(lbCanvas, mw, mh, dpr);
+  lbCtx.setTransform(1, 0, 0, 1, 0, 0);
+  lbCtx.clearRect(0, 0, lbCanvas.width, lbCanvas.height);
+  const t = dpr * lb.scale;
+  lbCtx.setTransform(t, 0, 0, t, dpr * (mw / 2 - lb.cx * lb.scale), dpr * (mh / 2 - lb.cy * lb.scale));
+  drawScene(lbCtx, lb.img, 1, 0, 0, { ...opts, styleScale: 1 / lb.scale });
+  $("#lbPct").textContent = `${Math.round(lb.scale * 100)}%`;
 }
 
-$("#lbZoomIn").addEventListener("click", () => lbZoomAt(lbStage.clientWidth / 2, lbStage.clientHeight / 2, 1.25));
-$("#lbZoomOut").addEventListener("click", () => lbZoomAt(lbStage.clientWidth / 2, lbStage.clientHeight / 2, 1 / 1.25));
+function sizeCanvas(cv, w, h, dpr) {
+  const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
+  if (cv.width !== bw || cv.height !== bh) {
+    cv.width = bw;
+    cv.height = bh;
+  }
+}
+
+function lbZoomAt(anchorX, anchorY, factor) {
+  // anchorX/anchorY：缩放锚点的图像坐标，缩放前后该点在窗格中的位置不变
+  const lb = state.lb;
+  if (!lb.img || !lb.scale) return;
+  const next = Math.min(8, Math.max(0.1, lb.scale * factor));
+  if (next === lb.scale) return;
+  lb.cx = anchorX - (anchorX - lb.cx) * (lb.scale / next);
+  lb.cy = anchorY - (anchorY - lb.cy) * (lb.scale / next);
+  lb.scale = next;
+  lbClampCenter();
+  lbScheduleRender();
+}
+
+$("#lbZoomIn").addEventListener("click", () => lbZoomAt(state.lb.cx, state.lb.cy, 1.25));
+$("#lbZoomOut").addEventListener("click", () => lbZoomAt(state.lb.cx, state.lb.cy, 1 / 1.25));
 $("#lbFit").addEventListener("click", () => {
-  state.lb.userScale = null;
-  state.lb.panX = null;
-  state.lb.panY = null;
+  const lb = state.lb;
+  if (!lb.img) return;
+  const mw = lbMag.clientWidth, mh = lbMag.clientHeight;
+  // 适应：右侧放大窗格完整显示整张图
+  lb.scale = Math.min(8, Math.max(0.1, Math.min(mw / lb.img.naturalWidth, mh / lb.img.naturalHeight)));
+  lb.cx = lb.img.naturalWidth / 2;
+  lb.cy = lb.img.naturalHeight / 2;
   renderLightbox();
 });
 $("#lbActual").addEventListener("click", () => {
   const lb = state.lb;
   if (!lb.img) return;
-  lb.userScale = 1;
-  lb.panX = null;
-  lb.panY = null;
+  lb.scale = 1;
+  lbClampCenter();
   renderLightbox();
 });
 $("#lbGt").addEventListener("change", renderLightbox);
@@ -1892,55 +1992,67 @@ $("#lbPred").addEventListener("change", renderLightbox);
 $("#lbClose").addEventListener("click", closeLightbox);
 
 lbStage.addEventListener("wheel", (e) => {
-  if (!state.lb.open || !state.lb.img) return;
+  if (!state.lb.open || !state.lb.img || !state.lb.scale) return;
   e.preventDefault();
-  const r = lbStage.getBoundingClientRect();
-  lbZoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.2 : 1 / 1.2);
+  const r = lbMag.getBoundingClientRect();
+  const overMag = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  if (overMag) {
+    // 以鼠标下的图像点为锚缩放
+    const ax = state.lb.cx + (e.clientX - r.left - r.width / 2) / state.lb.scale;
+    const ay = state.lb.cy + (e.clientY - r.top - r.height / 2) / state.lb.scale;
+    lbZoomAt(ax, ay, e.deltaY < 0 ? 1.2 : 1 / 1.2);
+  } else {
+    lbZoomAt(state.lb.cx, state.lb.cy, e.deltaY < 0 ? 1.2 : 1 / 1.2);
+  }
 }, { passive: false });
 
-lbStage.addEventListener("pointerdown", (e) => {
+// 概览图上移动鼠标：放大窗格实时跟随鼠标位置（放大镜核心交互）
+lbOverview.addEventListener("mousemove", (e) => {
+  const lb = state.lb;
+  if (!lb.open || !lb.img || lb.ovScale === undefined) return;
+  const r = lbOverview.getBoundingClientRect();
+  lb.cx = (e.clientX - r.left - lb.ovDX) / lb.ovScale;
+  lb.cy = (e.clientY - r.top - lb.ovDY) / lb.ovScale;
+  lbClampCenter();
+  lbScheduleRender();
+});
+
+// 放大窗格拖拽平移（move/up 绑 window：拖出窗格不中断、不卡死）
+lbMag.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || !state.lb.img) return;
   e.preventDefault();  // 阻止拖拽选中页面文本 / 触发原生拖动
   state.lb.dragging = true;
   state.lb.lastX = e.clientX;
   state.lb.lastY = e.clientY;
-  lbStage.classList.add("dragging");
-  // 捕获失败也不影响拖拽：move/up 都绑在 window 上，指针移出舞台不会卡死
-  try { lbStage.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+  lbMag.classList.add("dragging");
+  try { lbMag.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
 });
 window.addEventListener("pointermove", (e) => {
   if (!state.lb.dragging) return;
-  state.lb.panX += e.clientX - state.lb.lastX;
-  state.lb.panY += e.clientY - state.lb.lastY;
-  state.lb.lastX = e.clientX;
-  state.lb.lastY = e.clientY;
-  renderLightbox();
+  const lb = state.lb;
+  lb.cx -= (e.clientX - lb.lastX) / lb.scale;
+  lb.cy -= (e.clientY - lb.lastY) / lb.scale;
+  lb.lastX = e.clientX;
+  lb.lastY = e.clientY;
+  lbClampCenter();
+  lbScheduleRender();
 });
 ["pointerup", "pointercancel"].forEach((ev) =>
   window.addEventListener(ev, () => {
     state.lb.dragging = false;
-    lbStage.classList.remove("dragging");
+    lbMag.classList.remove("dragging");
   })
 );
-lbStage.addEventListener("dblclick", () => {
-  const lb = state.lb;
-  if (!lb.img) return;
-  // 适应窗口 ↔ 1:1 来回切，切完居中
-  lb.userScale = (lb.userScale ?? lb.fitScale) === 1 ? null : 1;
-  lb.panX = null;
-  lb.panY = null;
-  renderLightbox();
-});
 
 function openLightboxForCurrent(mode) {
   if (!state.image) {
     toast("先选择一张图片");
     return;
   }
-  // 批量项在批量队列里翻页，单图/数据集样本在数据集当前页内翻页
+  // 批量项在批量队列里翻页，数据集样本在当前页内翻页
   const nav = state.currentBatchItem
     ? batchNavFor(state.currentBatchItem)
-    : state.sourceKind === "dataset" ? datasetNavFor(state.datasetPath) : null;
+    : state.sourceKind === "dataset" ? datasetMainNavFor(state.datasetPath) : null;
   openLightbox({
     title: state.sourceKind === "dataset" ? state.datasetPath : state.file ? state.file.name : "",
     image: state.image,
@@ -1956,7 +2068,7 @@ function openLightboxForCurrent(mode) {
 
 // 数据集页签直接放大看原图（GT 虚线叠加，便于挑样本 / 查标注）
 function openDatasetLightbox(path) {
-  openLightbox({ title: path, imageUrl: datasetImageUrl(path), allowPred: false, allowMode: false, nav: datasetNavFor(path) });
+  openLightbox({ title: path, imageUrl: datasetImageUrl(path), allowPred: false, allowMode: false, nav: datasetPreviewNavFor(path) });
   const token = state.lb.token;
   api(`/api/v1/debug/dataset/label?path=${encodeURIComponent(path)}`)
     .then((label) => {
@@ -1973,14 +2085,44 @@ $("#btnZoomView").addEventListener("click", () => openLightboxForCurrent());
 $("#btnOrigView").addEventListener("click", () => openLightboxForCurrent("orig"));
 canvas.addEventListener("dblclick", () => openLightboxForCurrent());
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && state.lb.open) closeLightbox();
-  // ←/→ 在查看器里翻上一张/下一张（焦点在输入控件时不抢按键）
-  if (!state.lb.open || !state.lb.nav) return;
   const tag = document.activeElement && document.activeElement.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
-  if (e.key === "ArrowLeft") lbGo(-1);
-  else if (e.key === "ArrowRight") lbGo(1);
+  if (state.lb.open) {
+    // 查看器内：Esc 关闭，←/→ 翻上一张/下一张
+    if (e.key === "Escape") closeLightbox();
+    else if (state.lb.nav && e.key === "ArrowLeft") lbGo(-1);
+    else if (state.lb.nav && e.key === "ArrowRight") lbGo(1);
+    return;
+  }
+  // 主界面：推理页签且当前图有导航上下文时，←/→ 直接翻上一张/下一张
+  if ($("#tab-infer").hidden || !state.canvasNav) return;
+  if (e.key === "ArrowLeft") canvasGo(-1);
+  else if (e.key === "ArrowRight") canvasGo(1);
 });
+
+/* 主界面（画布右上角）的上一张/下一张：与查看器共用导航上下文 */
+function syncCanvasNav() {
+  const nav = state.currentBatchItem
+    ? batchNavFor(state.currentBatchItem)
+    : state.sourceKind === "dataset" ? datasetMainNavFor(state.datasetPath) : null;
+  state.canvasNav = nav;
+  $("#canvasNav").hidden = !nav;
+  if (!nav) return;
+  $("#cvPos").innerHTML = `<b>${nav.index + 1}</b>/${nav.total}`;
+  $("#cvPrev").disabled = nav.index <= 0;
+  $("#cvNext").disabled = nav.index >= nav.total - 1;
+}
+
+function canvasGo(delta) {
+  const nav = state.canvasNav;
+  if (!nav) return;
+  const target = nav.index + delta;
+  if (target < 0 || target >= nav.total) return;
+  nav.load(target);
+}
+
+$("#cvPrev").addEventListener("click", () => canvasGo(-1));
+$("#cvNext").addEventListener("click", () => canvasGo(1));
 
 /* ------------------------------------------------------------------ *
  * 对比与明细
