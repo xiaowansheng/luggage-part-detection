@@ -24,8 +24,8 @@ from app.utils.classes import ClassCatalog
 
 logger = logging.getLogger(__name__)
 
-IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-SPLITS = ("train", "val", "test")
+IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}  # 参与统计/展示的图片扩展名（匹配时统一转小写）
+SPLITS = ("train", "val", "test")  # YOLO 数据集的标准划分目录名
 
 # GPU 探测结果进程内缓存（首次 import torch 有启动开销）
 _GPU_LOCK = threading.Lock()
@@ -33,10 +33,11 @@ _GPU_CACHE: dict | None = None
 
 
 def _pkg_version(name: str) -> str | None:
+    """查询单个包的安装版本号；未安装或元数据异常时返回 None（页面展示为缺失）。"""
     try:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
-        return None
+        return None  # 环境里没装这个包，属正常情况
     except Exception:  # 元数据损坏时不值得让整个环境页失败
         return None
 
@@ -47,6 +48,7 @@ def probe_gpu() -> dict:
     with _GPU_LOCK:
         if _GPU_CACHE is not None:
             return _GPU_CACHE
+        # 版本号先走包元数据查询：即使 import torch 失败，页面也能显示装的是什么版本
         info: dict = {"torch": _pkg_version("torch")}
         try:
             import torch
@@ -55,8 +57,11 @@ def probe_gpu() -> dict:
             info.update(
                 {
                     "cuda_available": cuda,
+                    # torch 编译所针对的 CUDA 运行时版本（与驱动版本是两回事）
                     "cuda_version": getattr(torch.version, "cuda", None),
+                    # 可见 GPU 数量；无 CUDA 时恒为 0
                     "device_count": torch.cuda.device_count() if cuda else 0,
+                    # 各 GPU 名称列表（按索引顺序）；无 CUDA 时为空列表
                     "devices": (
                         [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
                         if cuda
@@ -75,6 +80,7 @@ def train_config() -> dict:
     path = resolve_path("configs/train.yaml")
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        # 顶层不是映射（空文件/列表等）时同样按空配置降级
         return data if isinstance(data, dict) else {}
     except Exception as exc:
         logger.warning("读取训练配置失败 %s: %s", path, exc)
@@ -87,16 +93,19 @@ def dataset_dirs(settings: Settings) -> tuple[Path, Path]:
     优先用 SUITCASE_DEBUG_DATASET_DIR 显式指定，否则沿用训练配置里的
     dataset.root / images_dir / labels_dir，保证调试页看到的就是训练脚本用的数据。
     """
+    # 显式指定了调试数据集目录时不读训练配置（cfg 置空，images/labels 直接挂在 root 下）
     cfg = (train_config().get("dataset") or {}) if not settings.debug_dataset_dir else {}
     root = (
         resolve_path(settings.debug_dataset_dir)
         if settings.debug_dataset_dir
         else resolve_path(cfg.get("root", "datasets"))
     )
+    # 与训练脚本的数据目录约定一致：<root>/images、<root>/labels
     return root / cfg.get("images_dir", "images"), root / cfg.get("labels_dir", "labels")
 
 
 def _iter_images(directory: Path) -> list[Path]:
+    """列出目录下的图片文件（按文件名排序，计数/分页结果稳定）；目录不存在返回空列表。"""
     if not directory.is_dir():
         return []
     return sorted(
@@ -109,10 +118,10 @@ def scan_dataset(settings: Settings) -> dict:
     images_dir, labels_dir = dataset_dirs(settings)
     flat = _iter_images(images_dir)
 
-    labeled = 0
-    empty = 0
-    missing: list[str] = []
-    total_label_bytes = 0
+    labeled = 0  # 有对应标注文件（含空标注=背景图）的图片数
+    empty = 0  # 标注文件存在但为 0 字节：YOLO 语义下的背景图
+    missing: list[str] = []  # 完全没有标注文件的图片名，只留前 20 个样例展示
+    total_label_bytes = 0  # 标注文件总字节数，用于粗估标注规模
     for img in flat:
         label = labels_dir / f"{img.stem}.txt"
         if not label.exists():
@@ -124,6 +133,7 @@ def scan_dataset(settings: Settings) -> dict:
         if size == 0:
             empty += 1  # 空 txt = 背景图（无目标）
 
+    # split 目录是可选项：目录不存在（连空的都没有）就不进返回值，页面不显示该划分
     splits: dict[str, dict] = {}
     for split in SPLITS:
         split_images = _iter_images(images_dir / split)
@@ -144,7 +154,8 @@ def scan_dataset(settings: Settings) -> dict:
         "empty_labels": empty,
         "label_bytes": total_label_bytes,
         "splits": splits,
-        "unlabeled_samples": missing[:20],
+        "unlabeled_samples": missing[:20],  # 最多列 20 个，缺失太多时避免响应过大
+        # 数据集「可用」判据：扁平目录有图片且至少一张已标注
         "ready": bool(flat) and labeled > 0,
     }
 
@@ -176,6 +187,7 @@ def list_images(
                 entries += [(f"{s}/{p.name}", p) for p in _iter_images(images_dir / s)]
 
     if query:
+        # 文件名子串过滤，大小写不敏感
         needle = query.lower()
         entries = [(rel, p) for rel, p in entries if needle in rel.lower()]
 
@@ -191,8 +203,9 @@ def list_images(
                 "path": rel,
                 "name": path.name,
                 "split": Path(rel).parent.name if "/" in rel else "",
-                "size_kb": round(path.stat().st_size / 1024.0, 1),
+                "size_kb": round(path.stat().st_size / 1024.0, 1),  # 文件大小（KB，一位小数）
                 "has_label": has_label,
+                # 非空标注行数：YOLO 标注一行一个框，可当作目标框数参考
                 "label_lines": _count_lines(label) if has_label else 0,
             }
         )
@@ -200,6 +213,7 @@ def list_images(
 
 
 def _count_lines(path: Path) -> int:
+    """统计文件的非空行数；读取失败按 0 处理（展示用途，不值得报错）。"""
     try:
         with path.open("r", encoding="utf-8") as fh:
             return sum(1 for line in fh if line.strip())
@@ -218,7 +232,7 @@ def list_models() -> list[dict]:
         weights = []
         if weights_dir.is_dir():
             for f in sorted(weights_dir.iterdir()):
-                if f.suffix.lower() not in (".pt", ".onnx"):
+                if f.suffix.lower() not in (".pt", ".onnx"):  # 只认这两种权重后缀
                     continue
                 weights.append(
                     {
@@ -234,7 +248,7 @@ def list_models() -> list[dict]:
         onnx_meta = meta.get("onnx") or {}
         models.append(
             {
-                "version": meta.get("version") or version_dir.name,
+                "version": meta.get("version") or version_dir.name,  # meta 缺 version 时退回目录名
                 "dir": version_dir.relative_to(ROOT).as_posix(),
                 "created_at": meta.get("created_at"),
                 "base_weights": meta.get("base_weights"),
@@ -249,13 +263,14 @@ def list_models() -> list[dict]:
                 if onnx_meta
                 else None,
                 "weights": weights,
-                "reports": sorted(p.name for p in version_dir.glob("eval_*.md")),
+                "reports": sorted(p.name for p in version_dir.glob("eval_*.md")),  # 评估报告清单
             }
         )
     return models
 
 
 def _read_json(path: Path) -> dict:
+    """读取 JSON 文件；缺失或解析失败返回空 dict（调用方按缺字段降级展示）。"""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
@@ -263,6 +278,7 @@ def _read_json(path: Path) -> dict:
 
 
 def _iso(timestamp: float) -> str:
+    """Unix 时间戳（秒）转 ISO 时间字符串（精确到秒），用于页面展示文件修改时间。"""
     import datetime
 
     return datetime.datetime.fromtimestamp(timestamp).isoformat(timespec="seconds")
@@ -271,14 +287,15 @@ def _iso(timestamp: float) -> str:
 def hard_examples_summary(settings: Settings) -> dict:
     """难例库概况：按「一级桶 / 二级桶」统计样本数（设计文档 V1.2 5.5 分桶结构）。"""
     root = resolve_path(settings.hard_example_dir)
-    buckets: dict[str, dict[str, int]] = {}
+    buckets: dict[str, dict[str, int]] = {}  # 一级桶名 -> (二级桶名 -> 样本数)
     total = 0
     if root.is_dir():
         for bucket_dir in sorted(p for p in root.iterdir() if p.is_dir()):
             classes: dict[str, int] = {}
             for class_dir in sorted(p for p in bucket_dir.iterdir() if p.is_dir()):
+                # 每个难例存一个 json（记录图片与元信息），json 数即样本数
                 count = sum(1 for _ in class_dir.glob("*.json"))
-                if count:
+                if count:  # 空的二级目录不进统计
                     classes[class_dir.name] = count
                     total += count
             if classes:
@@ -312,6 +329,7 @@ def probe(settings: Settings, catalog: ClassCatalog) -> dict:
         "dataset": scan_dataset(settings),
         "models": list_models(),
         "hard_examples": hard_examples_summary(settings),
+        # 只透传训练相关的一级配置块
         "train_config": {
             key: cfg.get(key)
             for key in ("experiment", "model", "train", "export", "dataset", "eval", "output")
@@ -334,6 +352,7 @@ def probe(settings: Settings, catalog: ClassCatalog) -> dict:
             "hard_example_capture": settings.hard_example_capture,
         },
         "debug": {
+            # 脚本任务日志落盘目录与并发上限（语义见 debug_jobs.py）
             "job_dir": str(resolve_path(settings.debug_job_dir)),
             "max_running_jobs": settings.debug_max_running_jobs,
         },

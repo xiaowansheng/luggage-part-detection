@@ -29,6 +29,7 @@ from app.services.detector import (
 )
 from app.utils.classes import ClassCatalog
 
+# 调试检测器缓存上限（份）：调参常见组合就几种，3 份够用且显存/内存可控
 DEBUG_DETECTOR_CACHE_SIZE = 3
 
 
@@ -36,16 +37,18 @@ DEBUG_DETECTOR_CACHE_SIZE = 3
 class DetectorOverrides:
     """调试推理的参数覆盖；None = 沿用服务配置。"""
 
-    conf: float | None = None
-    iou: float | None = None
-    imgsz: int | None = None
-    two_stage: bool | None = None
-    associate: bool | None = None
+    conf: float | None = None  # 置信度阈值覆盖
+    iou: float | None = None  # NMS IoU 阈值覆盖
+    imgsz: int | None = None  # 推理分辨率覆盖
+    two_stage: bool | None = None  # 两阶段裁剪开关覆盖
+    associate: bool | None = None  # 部件-箱体几何关联开关覆盖
 
     def signature(self) -> tuple:
+        """缓存键：五个覆盖参数原样组成元组（None 也参与签名，语义是「沿用服务配置」）。"""
         return (self.conf, self.iou, self.imgsz, self.two_stage, self.associate)
 
     def to_settings(self, base: Settings) -> Settings:
+        """把非 None 的覆盖项合并进服务配置副本，并强制关闭难例捕获（理由见模块 docstring）。"""
         update: dict = {"hard_example_capture": False}
         if self.conf is not None:
             update["conf_threshold"] = self.conf
@@ -71,17 +74,31 @@ def resolve_weights(settings: Settings) -> Path | None:
 
 
 class DebugDetectorCache:
+    """调试台专用检测器缓存：按参数签名持有至多 max_entries 份独立检测器。
+
+    与主服务检测器（app.state.detector）完全隔离——构造用 Settings 副本，淘汰
+    只影响调试页；线程安全由 ``self._lock`` 保证（uvicorn 线程池可能并发进入）。
+    """
+
     def __init__(
         self,
         base_settings: Settings,
         catalog: ClassCatalog,
         max_entries: int = DEBUG_DETECTOR_CACHE_SIZE,
     ):
-        self._base = base_settings
+        """初始化配置基线、类别目录与缓存结构。
+
+        Args:
+            base_settings: 服务配置基线，覆盖项在其副本上合并，永不原地修改。
+            catalog: 类别目录，原样传给底层检测器。
+            max_entries: 缓存上限（份），默认 DEBUG_DETECTOR_CACHE_SIZE，小于 1 按 1 处理。
+        """
+        self._base = base_settings  # 覆盖项的合并基线，永不原地修改
         self._catalog = catalog
-        self._max_entries = max(1, max_entries)
+        self._max_entries = max(1, max_entries)  # 容量下限 1：防止 0/负数让缓存永不命中
+        # 参数签名 -> (检测器, 元信息)；OrderedDict 按访问序排列，支撑 LRU 淘汰
         self._cache: OrderedDict[tuple, tuple[BaseDetector, dict]] = OrderedDict()
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # 保护缓存读写与淘汰；权重加载也在锁内（见 get）
 
     # -- 检测器构造与缓存 ---------------------------------------------------
 
@@ -102,6 +119,8 @@ class DebugDetectorCache:
             try:
                 detector = create_detector(settings, self._catalog)
             except Exception as exc:
+                # 包装成 422 invalid_request：权重缺失/加载失败按「参数不可用」交给页面提示，
+                # 不当成服务端 500
                 raise errors.invalid_request(
                     f"加载检测器失败（backend={settings.backend}, 权重={weights or '未找到'}）: {exc}"
                 ) from exc
@@ -118,7 +137,7 @@ class DebugDetectorCache:
                 "two_stage": settings.two_stage,
                 "crop_pad_ratio": settings.crop_pad_ratio,
                 "associate": settings.associate,
-                "load_time_ms": load_ms,
+                "load_time_ms": load_ms,  # 本次加载耗时（毫秒，一位小数），仅首次构造时有意义
                 "loaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "cache_hit": False,
             }
@@ -137,6 +156,7 @@ class DebugDetectorCache:
 
     @property
     def size(self) -> int:
+        """当前缓存的检测器份数（页面展示 cache.size / capacity 用）。"""
         with self._lock:
             return len(self._cache)
 
@@ -150,11 +170,23 @@ class DebugDetectorCache:
         request_id: str | None = None,
         visualize: bool = False,
     ) -> dict:
+        """按覆盖参数取检测器跑一次推理，返回结果、检测器元信息与缓存状态。
+
+        Args:
+            image_bytes: 原始图片字节，交由 run_inference 做解码与规格校验。
+            overrides: 调试参数覆盖，决定命中哪份缓存检测器。
+            request_id: 透传给推理链路的请求标识。
+            visualize: 是否生成可视化图。
+
+        Returns:
+            dict：``result`` 推理结果、``detector`` 命中的检测器元信息、
+            ``detections_by_class`` 按类名计数、``cache`` 当前缓存占用。
+        """
         detector, meta = self.get(overrides)
         result = run_inference(
             detector, image_bytes, request_id=request_id, visualize=visualize
         )
-        counts: dict[str, int] = {}
+        counts: dict[str, int] = {}  # 按类名累计检出框数，供前端直接展示汇总
         for det in result["detections"]:
             counts[det["class_name"]] = counts.get(det["class_name"], 0) + 1
         return {

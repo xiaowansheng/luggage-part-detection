@@ -20,11 +20,14 @@ ROOT = Path(__file__).resolve().parent.parent
 def resolve_path(p: str | Path) -> Path:
     """相对路径优先按 CWD 解析，找不到时回退到仓库根目录。"""
     path = Path(p)
+    # 绝对路径原样返回，不做任何解析
     if path.is_absolute():
         return path
+    # 先按 CWD 找：服务/测试可能从任意目录启动，CWD 下确实存在该文件时以它为准
     cwd_path = Path.cwd() / path
     if cwd_path.exists():
         return cwd_path
+    # CWD 下没有则回退仓库根：保证任意目录启动都能找到 configs/、models/ 等仓库内资源
     return ROOT / path
 
 
@@ -106,8 +109,10 @@ class Settings(BaseSettings):
 
     @property
     def max_upload_bytes(self) -> int:
+        """单图上传上限的字节数：由 max_upload_mb 换算，供 413 校验直接与字节数比较。"""
         return int(self.max_upload_mb * 1024 * 1024)
 
     @property
     def batch_max_request_bytes(self) -> int:
+        """批量请求体上限的字节数：由 batch_max_request_mb 换算，供 413 校验直接与字节数比较。"""
         return int(self.batch_max_request_mb * 1024 * 1024)
