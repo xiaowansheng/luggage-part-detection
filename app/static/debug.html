@@ -276,8 +276,9 @@
   .toolbar select { width: auto; }
   .dataset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
   .ds-card {
+    position: relative;
     border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--panel);
-    cursor: pointer; padding: 0; text-align: left;
+    cursor: pointer; padding: 0; text-align: left; display: block; width: 100%;
   }
   .ds-card:hover { border-color: var(--accent); box-shadow: 0 2px 10px rgba(37,99,235,.10); }
   .ds-thumb { display: block; width: 100%; height: 118px; object-fit: cover; background: #eef0f3; }
@@ -296,6 +297,73 @@
   .model-item:last-child { margin-bottom: 0; }
   .file-row { display: flex; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: 11px; }
   .log-empty { color: var(--muted); }
+
+  /* ---- 批量队列 / 批量结果 ---- */
+  .canvas-tools { display: flex; gap: 6px; align-items: center; }
+  .batch-list { display: flex; flex-direction: column; gap: 5px; max-height: 190px; overflow: auto; }
+  .batch-item {
+    display: flex; align-items: center; gap: 7px; padding: 5px 7px;
+    border: 1px solid var(--border); border-radius: 7px; background: var(--panel-soft);
+    cursor: pointer; font-size: 11.5px;
+  }
+  .batch-item:hover { border-color: var(--border-strong); }
+  .dot-b { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); flex: none; }
+  .batch-item.st-running .dot-b { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  .batch-item.st-done .dot-b { background: var(--ok); }
+  .batch-item.st-failed .dot-b { background: var(--danger); }
+  .bi-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+  .bi-st { color: var(--muted); white-space: nowrap; flex: none; }
+  .batch-item.st-done .bi-st { color: var(--ok); }
+  .batch-item.st-failed .bi-st { color: var(--danger); }
+  .bi-x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 2px; flex: none; }
+  .bi-x:hover { color: var(--danger); }
+  .bi-x[disabled] { opacity: .4; cursor: not-allowed; }
+  tr.batch-row { cursor: pointer; }
+  .cls-cell { display: flex; flex-wrap: wrap; gap: 3px 10px; }
+
+  /* ---- 数据集卡片悬浮工具（放大 / 加入批量） ---- */
+  .ds-tools {
+    position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;
+    opacity: 0; transition: opacity .12s; z-index: 2;
+  }
+  .ds-card:hover .ds-tools, .ds-card:focus-within .ds-tools { opacity: 1; }
+  .ds-btn {
+    width: 24px; height: 24px; padding: 0; border-radius: 6px;
+    border: 1px solid rgba(255,255,255,.35); background: rgba(31,35,40,.72);
+    color: #fff; cursor: pointer; font-size: 13px; line-height: 1;
+    display: grid; place-items: center;
+  }
+  .ds-btn:hover { background: rgba(31,35,40,.94); }
+
+  /* ---- 放大查看（lightbox） ---- */
+  #lightbox {
+    position: fixed; inset: 0; z-index: 50;
+    background: rgba(15,18,22,.94);
+    display: flex; flex-direction: column;
+  }
+  .lb-bar {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 8px 14px; color: #e5e7eb;
+    background: rgba(31,35,40,.85); border-bottom: 1px solid rgba(255,255,255,.08);
+  }
+  .lb-title {
+    font-family: var(--mono); font-size: 12px; color: #e5e7eb;
+    max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .lb-check { color: #cbd2d9; }
+  .lb-zoom { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .lb-btn {
+    min-width: 26px; height: 26px; padding: 0 7px; border-radius: 6px;
+    border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.08);
+    color: #e5e7eb; cursor: pointer; font-size: 12.5px;
+  }
+  .lb-btn:hover { background: rgba(255,255,255,.18); }
+  .lb-pct { min-width: 46px; text-align: center; font-size: 12px; color: #e5e7eb; font-family: var(--mono); }
+  .lb-orig { color: #93c5fd; font-size: 12px; white-space: nowrap; }
+  .lb-orig:hover { text-decoration: underline; }
+  .lb-stage { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
+  .lb-stage.dragging { cursor: grabbing; }
+  #lbCanvas { position: absolute; inset: 0; display: block; }
 
   /* ---- toast ---- */
   #toast {
@@ -342,14 +410,27 @@
         <div class="card">
           <div class="card-title">图片来源 <span class="hint">支持拖拽</span></div>
           <div class="dropzone" id="dropzone">
-            <input type="file" id="fileInput" accept="image/*" hidden />
-            <div class="dz-main">拖入图片，或 <button class="linkbtn" id="btnPick">选择文件</button></div>
-            <div class="dz-sub">也可在「数据集」页签点选带 GT 的样本</div>
+            <input type="file" id="fileInput" accept="image/*" multiple hidden />
+            <div class="dz-main">拖入图片（可多选），或 <button class="linkbtn" id="btnPick">选择文件</button></div>
+            <div class="dz-sub">一次多张自动进批量队列；也可在「数据集」页签点 ＋ 攒批次</div>
           </div>
           <div class="source-line" id="sourceLine">未选择图片</div>
           <div class="row" style="margin-top:8px">
             <label class="check"><input type="checkbox" id="chkGT" checked /> GT 虚线</label>
             <label class="check"><input type="checkbox" id="chkAuto" checked /> 换图自动推理</label>
+            <button class="linkbtn" id="btnAddBatch" hidden title="把当前图片加入批量推理队列">加入批量队列</button>
+          </div>
+        </div>
+
+        <div class="card" id="batchQueueCard" hidden>
+          <div class="card-title">
+            批量队列 <span class="hint" id="batchQueueHint"></span>
+            <button class="linkbtn" id="btnBatchClear" style="margin-left:auto">清空</button>
+          </div>
+          <div class="batch-list" id="batchList"></div>
+          <div class="btns" style="margin-top:8px">
+            <button class="btn primary" id="btnBatchRun" disabled>批量推理</button>
+            <button class="btn danger" id="btnBatchStop" hidden>停止批量</button>
           </div>
         </div>
 
@@ -395,11 +476,29 @@
           <div class="canvas-head">
             <div class="legend" id="legend"></div>
             <div class="timing" id="timing"></div>
+            <div class="canvas-tools">
+              <a class="btn small ghost" id="btnOrigTab" target="_blank" rel="noreferrer" hidden>原图 ↗</a>
+              <button class="btn small" id="btnZoomView" title="放大查看（双击画布同样生效）">⤢ 放大</button>
+            </div>
           </div>
           <div class="canvas-wrap" id="canvasWrap">
             <div class="empty" id="canvasEmpty">选择图片后点「运行推理」</div>
             <canvas id="canvas" hidden></canvas>
             <div class="tooltip" id="tooltip" hidden></div>
+          </div>
+        </div>
+
+        <div class="card" id="batchCard" hidden>
+          <div class="card-title">
+            批量结果 <span class="hint" id="batchHint"></span>
+            <button class="btn small ghost" id="btnBatchCsv" style="margin-left:auto">导出 CSV</button>
+          </div>
+          <div id="batchAgg" style="margin-bottom:8px"></div>
+          <div class="table-wrap" style="max-height:300px">
+            <table id="batchTable">
+              <thead><tr><th class="num">#</th><th>图片</th><th>状态</th><th class="num">检测</th><th>各类</th><th class="num">推理 ms</th><th class="num">GT 匹配</th><th class="num">P / R</th></tr></thead>
+              <tbody><tr><td colspan="8" class="muted">—</td></tr></tbody>
+            </table>
           </div>
         </div>
 
@@ -558,6 +657,26 @@
   </section>
 </main>
 
+<div id="lightbox" hidden>
+  <div class="lb-bar">
+    <span class="lb-title" id="lbTitle">—</span>
+    <label class="check small lb-check"><input type="checkbox" id="lbGt" /> GT</label>
+    <label class="check small lb-check" id="lbPredWrap"><input type="checkbox" id="lbPred" /> 预测</label>
+    <div class="lb-zoom">
+      <button class="lb-btn" id="lbZoomOut" title="缩小">−</button>
+      <span class="lb-pct" id="lbPct">100%</span>
+      <button class="lb-btn" id="lbZoomIn" title="放大">＋</button>
+      <button class="lb-btn" id="lbFit" title="适应窗口">适应</button>
+      <button class="lb-btn" id="lbActual" title="原始尺寸">1:1</button>
+    </div>
+    <a class="lb-orig" id="lbOrig" target="_blank" rel="noreferrer" hidden>原图 ↗</a>
+    <button class="lb-btn" id="lbClose" title="关闭（Esc）">✕</button>
+  </div>
+  <div class="lb-stage" id="lbStage">
+    <canvas id="lbCanvas"></canvas>
+  </div>
+</div>
+
 <div id="toast"></div>
 
 <script>
@@ -587,6 +706,9 @@ const state = {
   dsOffset: 0,
   dsLimit: 48,
   dsTotal: 0,
+  viewToken: 0,          // 查看器载图令牌：连点批量结果行时只让最后一次生效
+  batch: { items: [], running: false, abort: false },
+  lb: { open: false, img: null, gt: null, dets: [], userScale: null, fitScale: 1, panX: 0, panY: 0, dragging: false, lastX: 0, lastY: 0, token: 0 },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -595,6 +717,21 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const canvas = $("#canvas");
 const ctx = canvas.getContext("2d");
 const logView = $("#logView");
+const lbStage = $("#lbStage");
+const lbCanvas = $("#lbCanvas");
+const lbCtx = lbCanvas.getContext("2d");
+
+// 上传图片的 objectURL 缓存：同一 File 多处复用（画布 / lightbox / 新标签原图）
+const objectUrls = new Map();
+function objectUrlFor(file) {
+  let url = objectUrls.get(file);
+  if (!url) {
+    url = URL.createObjectURL(file);
+    objectUrls.set(file, url);
+  }
+  return url;
+}
+const datasetImageUrl = (path) => `/api/v1/debug/dataset/image?path=${encodeURIComponent(path)}`;
 
 /* ------------------------------------------------------------------ *
  * 基础工具
@@ -848,8 +985,8 @@ function syncOutputs() {
 $("#chkGT").addEventListener("change", renderCanvas);
 $("#btnPick").addEventListener("click", () => $("#fileInput").click());
 $("#fileInput").addEventListener("change", (e) => {
-  const file = e.target.files && e.target.files[0];
-  if (file) setImageFromFile(file);
+  handleFiles(e.target.files);
+  e.target.value = "";  // 清掉选择，便于再次选同一文件
 });
 
 const dropzone = $("#dropzone");
@@ -860,8 +997,7 @@ const dropzone = $("#dropzone");
   e.preventDefault(); dropzone.classList.remove("drag");
 }));
 dropzone.addEventListener("drop", (e) => {
-  const file = e.dataTransfer.files && e.dataTransfer.files[0];
-  if (file) setImageFromFile(file);
+  handleFiles(e.dataTransfer.files);
 });
 
 function loadImage(url) {
@@ -894,8 +1030,8 @@ async function setImageFromFile(file) {
   resetResult();
   $("#sourceLine").textContent = `上传：${file.name}`;
   try {
-    const url = URL.createObjectURL(file);
-    state.image = await loadImage(url);
+    state.image = await loadImage(objectUrlFor(file));
+    updateSourceActions();
     renderCanvas();
     if ($("#chkAuto").checked) runInference();
   } catch (err) {
@@ -911,7 +1047,8 @@ async function setImageFromDataset(path) {
   resetResult();
   $("#sourceLine").textContent = `数据集：${path}`;
   try {
-    state.image = await loadImage(`/api/v1/debug/dataset/image?path=${encodeURIComponent(path)}`);
+    state.image = await loadImage(datasetImageUrl(path));
+    updateSourceActions();
     renderCanvas();
     await loadGT(path);
     if ($("#chkAuto").checked) runInference();
@@ -930,6 +1067,378 @@ async function loadGT(path) {
   renderCanvas();
   renderCompare();
 }
+
+/* ------------------------------------------------------------------ *
+ * 批量推理：前端队列逐张调用 /infer（同参数复用服务端检测器缓存，
+ * 模型只加载一次；进度逐张刷新、可中止，不需要后端新增批量接口）
+ * ------------------------------------------------------------------ */
+function updateSourceActions() {
+  $("#btnAddBatch").hidden = !(state.file || state.datasetPath);
+}
+
+function addBatchItem(item) {
+  item.status = "pending";
+  item.payload = null;
+  item.error = null;
+  item.gt = null;
+  const dup = state.batch.items.some((it) =>
+    it.kind === item.kind && (it.kind === "dataset" ? it.path === item.path : it.file === item.file)
+  );
+  if (dup) return false;
+  state.batch.items.push(item);
+  renderBatchQueue();
+  return true;
+}
+
+function handleFiles(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  if (list.length === 1) {
+    setImageFromFile(list[0]);  // 单张：保持原有「选图即看」的行为
+    return;
+  }
+  // 多选/多拖：全部进批量队列，当前图切到第一张（不自动推理）
+  let first = null;
+  let added = 0;
+  for (const f of list) {
+    const item = { kind: "upload", name: f.name, file: f };
+    if (addBatchItem(item)) {
+      added += 1;
+      if (!first) first = item;
+    }
+  }
+  toast(added ? `已加入批量队列 ${added} 张（共 ${state.batch.items.length}）` : "所选图片已在批量队列中");
+  if (first) viewBatchItem(first);
+}
+
+// 把一次 /infer 响应落到右侧画布 + 明细 + 原始 JSON（单图与批量复查共用）
+function applyResult(data) {
+  state.result = data.result;
+  state.detector = data.detector;
+  renderDetectorKv(data.detector, data.cache);
+  renderCanvas();
+  renderCompare();
+  renderDetections();
+  renderTiming();
+  $("#rawJson").textContent = JSON.stringify(data, null, 2);
+  if ((data.result.warnings || []).length) toast(data.result.warnings[0]);
+}
+
+// 点批量结果行/队列项时载入该图（不触发自动推理；已完成的直接展示其结果）
+async function viewBatchItem(item) {
+  const token = ++state.viewToken;
+  state.gt = null;
+  resetResult();
+  try {
+    if (item.kind === "dataset") {
+      state.file = null;
+      state.datasetPath = item.path;
+      state.sourceKind = "dataset";
+      $("#sourceLine").textContent = `数据集：${item.path}`;
+      state.image = await loadImage(datasetImageUrl(item.path));
+    } else {
+      state.file = item.file;
+      state.datasetPath = "";
+      state.sourceKind = "upload";
+      $("#sourceLine").textContent = `上传：${item.name}`;
+      state.image = await loadImage(objectUrlFor(item.file));
+    }
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  if (token !== state.viewToken) return;  // 期间用户又点了别的图
+  updateSourceActions();
+  renderCanvas();
+  if (item.kind === "dataset") loadGT(item.path);
+  if (item.status === "done" && item.payload) applyResult(item.payload);
+}
+
+function renderBatchQueue() {
+  const items = state.batch.items;
+  $("#batchQueueCard").hidden = !items.length;
+  $("#batchQueueHint").textContent = items.length ? `${items.length} 张` : "";
+  $("#btnBatchRun").disabled = state.batch.running || !items.length;
+  $("#btnBatchRun").hidden = state.batch.running;
+  $("#btnBatchStop").hidden = !state.batch.running;
+  const list = $("#batchList");
+  if (!items.length) {
+    list.innerHTML = "";
+    return;
+  }
+  const statusText = { pending: "待跑", running: "运行中", done: "完成", failed: "失败" };
+  list.innerHTML = items.map((it, idx) => {
+    const st = it.status === "done" && it.payload
+      ? `${(it.payload.result.detections || []).length} 框` : statusText[it.status];
+    const title = it.error ? `${it.name}（${it.error}）` : it.name;
+    return `<div class="batch-item st-${it.status}" data-idx="${idx}" title="${escapeHtml(title)}">
+      <span class="dot-b"></span>
+      <span class="bi-name">${idx + 1}. ${escapeHtml(it.name)}</span>
+      <span class="bi-st">${st}</span>
+      <button class="bi-x" data-idx="${idx}" title="移除"${state.batch.running ? " disabled" : ""}>×</button>
+    </div>`;
+  }).join("");
+}
+
+$("#batchList").addEventListener("click", (e) => {
+  const x = e.target.closest(".bi-x");
+  const row = e.target.closest(".batch-item");
+  if (!row) return;
+  const idx = Number(row.dataset.idx);
+  if (x) {
+    if (state.batch.running) return;
+    state.batch.items.splice(idx, 1);
+    renderBatchQueue();
+    renderBatchCard();
+    return;
+  }
+  viewBatchItem(state.batch.items[idx]);
+});
+
+$("#btnBatchClear").addEventListener("click", () => {
+  if (state.batch.running) {
+    toast("批量运行中，请先停止", true);
+    return;
+  }
+  state.batch.items = [];
+  renderBatchQueue();
+  renderBatchCard();
+});
+
+$("#btnAddBatch").addEventListener("click", () => {
+  let item = null;
+  if (state.sourceKind === "dataset" && state.datasetPath) {
+    item = { kind: "dataset", name: state.datasetPath, path: state.datasetPath };
+  } else if (state.file) {
+    item = { kind: "upload", name: state.file.name, file: state.file };
+  }
+  if (!item) return;
+  if (addBatchItem(item)) toast(`已加入批量队列（共 ${state.batch.items.length} 张）`);
+  else toast("该图片已在批量队列中");
+});
+
+function buildInferForm(item) {
+  const form = new FormData();
+  if (item.kind === "upload") form.append("file", item.file, item.name);
+  else form.append("dataset_path", item.path);
+  form.append("conf", $("#conf").value);
+  form.append("iou", $("#iou").value);
+  if ($("#imgsz").value) form.append("imgsz", $("#imgsz").value);
+  form.append("two_stage", $("#twoStage").checked ? "true" : "false");
+  form.append("associate", $("#associate").checked ? "true" : "false");
+  return form;
+}
+
+$("#btnBatchRun").addEventListener("click", runBatch);
+$("#btnBatchStop").addEventListener("click", () => {
+  state.batch.abort = true;  // 当前这张跑完后不再取下一张
+});
+
+async function runBatch() {
+  const items = state.batch.items;
+  if (state.batch.running || !items.length) return;
+  state.batch.running = true;
+  state.batch.abort = false;
+  items.forEach((it) => {
+    it.status = "pending";
+    it.payload = null;
+    it.error = null;
+    it.gt = null;
+  });
+  renderBatchQueue();
+  renderBatchCard();
+  const snapshot = items.slice();  // 运行中新加入的图留给下一轮
+  for (const it of snapshot) {
+    if (state.batch.abort) break;
+    it.status = "running";
+    renderBatchQueue();
+    renderBatchCard();
+    try {
+      it.payload = await api("/api/v1/debug/infer", { method: "POST", body: buildInferForm(it) });
+      it.status = "done";
+      if (it.kind === "dataset") {
+        try {
+          const label = await api(`/api/v1/debug/dataset/label?path=${encodeURIComponent(it.path)}`);
+          it.gt = label && label.exists ? label : null;
+        } catch (_) {
+          it.gt = null;
+        }
+      }
+    } catch (err) {
+      it.status = "failed";
+      it.error = err.message;
+    }
+    renderBatchQueue();
+    renderBatchCard();
+  }
+  state.batch.running = false;
+  renderBatchQueue();
+  renderBatchCard();
+  const done = snapshot.filter((it) => it.status === "done").length;
+  const failed = snapshot.filter((it) => it.status === "failed").length;
+  if (state.batch.abort) toast(`批量已停止：完成 ${done}${failed ? ` · 失败 ${failed}` : ""}`);
+  else toast(`批量推理完成：成功 ${done}${failed ? ` · 失败 ${failed}` : ""}`, !done && !!failed);
+}
+
+// 逐图 GT 匹配统计（IoU≥0.5，与单图「预测 / GT 对比」同口径；不套图例筛选）
+function batchMatchStats(item) {
+  if (!item.payload || !item.gt || !item.gt.boxes || !item.gt.boxes.length) return null;
+  const r = item.payload.result;
+  const gts = item.gt.boxes.map((b) => ({
+    class_id: b.class_id,
+    bbox: [
+      (b.cx - b.w / 2) * r.image_width, (b.cy - b.h / 2) * r.image_height,
+      (b.cx + b.w / 2) * r.image_width, (b.cy + b.h / 2) * r.image_height,
+    ],
+  }));
+  return matchBoxes(gts, r.detections || [], 0.5);
+}
+
+function renderBatchCard() {
+  const items = state.batch.items;
+  const started = state.batch.running || items.some((it) => it.status !== "pending");
+  const card = $("#batchCard");
+  card.hidden = !items.length || !started;
+  if (card.hidden) return;
+
+  const doneItems = items.filter((it) => it.status === "done" && it.payload);
+  let detTotal = 0, inferSum = 0, e2eSum = 0;
+  let tp = 0, fp = 0, fn = 0, gtImages = 0;
+  const byClass = new Map();
+  for (const it of doneItems) {
+    const dets = it.payload.result.detections || [];
+    detTotal += dets.length;
+    for (const d of dets) byClass.set(d.class_id, (byClass.get(d.class_id) || 0) + 1);
+    inferSum += it.payload.result.inference_time_ms || 0;
+    e2eSum += it.payload.result.total_time_ms || 0;
+    const ms = batchMatchStats(it);
+    if (ms) {
+      gtImages += 1;
+      tp += ms.tp; fp += ms.fp; fn += ms.fn;
+    }
+  }
+  const failed = items.filter((it) => it.status === "failed").length;
+
+  $("#batchHint").textContent =
+    `已完成 ${doneItems.length}/${items.length}${state.batch.running ? " · 运行中…" : ""} · 统计不做图例筛选`;
+
+  const agg = [
+    `<span class="pill">图片 <b>${items.length}</b></span>`,
+    `<span class="pill">检测 <b>${detTotal}</b></span>`,
+    doneItems.length
+      ? `<span class="pill">推理均值 <b>${fmt(inferSum / doneItems.length, 1)} ms</b></span>` +
+        `<span class="pill">端到端均值 <b>${fmt(e2eSum / doneItems.length, 1)} ms</b></span>`
+      : "",
+    failed ? `<span class="pill warn">失败 <b>${failed}</b></span>` : "",
+  ];
+  if (gtImages) {
+    const P = tp + fp ? tp / (tp + fp) : 0;
+    const R = tp + fn ? tp / (tp + fn) : 0;
+    agg.push(`<span class="pill ok">GT 汇总（${gtImages} 张有标注）TP <b>${tp}</b> · FP <b>${fp}</b> · FN <b>${fn}</b>` +
+      ` · P <b>${(P * 100).toFixed(1)}%</b> / R <b>${(R * 100).toFixed(1)}%</b></span>`);
+  }
+  const chips = Array.from(byClass.keys()).sort((a, b) => a - b).map((id) => {
+    const m = classMeta(id);
+    return `<span class="chip"><span class="swatch" style="background:${rgb(m.color)}"></span>${escapeHtml(m.name)} ×${byClass.get(id)}</span>`;
+  }).join("");
+  $("#batchAgg").innerHTML = `<div class="row" style="gap:6px">${agg.join("")}</div>` +
+    (chips ? `<div class="legend" style="margin-top:6px">${chips}</div>` : "");
+
+  const badgeMap = { pending: "PENDING", running: "RUNNING", done: "SUCCEEDED", failed: "FAILED" };
+  $("#batchTable tbody").innerHTML = items.map((it, idx) => {
+    let detCell = "—", clsCell = "—", inferCell = "—", gtCell = "—", prCell = "—";
+    if (it.status === "done" && it.payload) {
+      const dets = it.payload.result.detections || [];
+      detCell = String(dets.length);
+      const cnt = new Map();
+      for (const d of dets) cnt.set(d.class_id, (cnt.get(d.class_id) || 0) + 1);
+      clsCell = Array.from(cnt.keys()).sort((a, b) => a - b).map((id) =>
+        `<span class="class-chip"><span class="swatch" style="background:${rgb(classMeta(id).color)}"></span>${escapeHtml(classMeta(id).name)}×${cnt.get(id)}</span>`
+      ).join(" ") || "0";
+      inferCell = fmt(it.payload.result.inference_time_ms, 1);
+      const ms = batchMatchStats(it);
+      if (ms) {
+        gtCell = `TP ${ms.tp} · FP ${ms.fp} · FN ${ms.fn}`;
+        const P = ms.tp + ms.fp ? ms.tp / (ms.tp + ms.fp) : null;
+        const R = ms.tp + ms.fn ? ms.tp / (ms.tp + ms.fn) : null;
+        prCell = `${P === null ? "—" : `${(P * 100).toFixed(0)}%`} / ${R === null ? "—" : `${(R * 100).toFixed(0)}%`}`;
+      }
+    }
+    const errAttr = it.error ? ` title="${escapeHtml(it.error)}"` : "";
+    return `<tr class="batch-row" data-idx="${idx}"${errAttr}>
+      <td class="num">${idx + 1}</td>
+      <td class="mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis"${errAttr}>${escapeHtml(it.name)}</td>
+      <td><span class="badge ${badgeMap[it.status]}">${badgeMap[it.status]}</span></td>
+      <td class="num">${detCell}</td>
+      <td><div class="cls-cell">${clsCell}</div></td>
+      <td class="num">${inferCell}</td>
+      <td class="num">${gtCell}</td>
+      <td class="num">${prCell}</td>
+    </tr>`;
+  }).join("");
+}
+
+$("#batchTable").addEventListener("click", (e) => {
+  const row = e.target.closest("tr.batch-row");
+  if (!row) return;
+  const item = state.batch.items[Number(row.dataset.idx)];
+  if (!item) return;
+  if (item.status === "failed") {
+    toast(`该图推理失败：${item.error}`, true);
+    return;
+  }
+  if (item.status !== "done") {
+    toast("该图尚未跑完");
+    return;
+  }
+  viewBatchItem(item);
+});
+
+$("#btnBatchCsv").addEventListener("click", () => {
+  const items = state.batch.items;
+  if (!items.length) return;
+  const rows = [
+    ["index", "name", "source", "width", "height", "status", "detections", "classes",
+     "inference_ms", "total_ms", "gt_boxes", "tp", "fp", "fn", "precision", "recall", "error"],
+  ];
+  items.forEach((it, i) => {
+    const r = it.payload && it.payload.result;
+    const dets = r ? r.detections || [] : [];
+    const cnt = {};
+    for (const d of dets) {
+      const name = d.class_name || classMeta(d.class_id).name;
+      cnt[name] = (cnt[name] || 0) + 1;
+    }
+    const ms = batchMatchStats(it);
+    let P = "", R = "";
+    if (ms) {
+      P = ms.tp + ms.fp ? (ms.tp / (ms.tp + ms.fp)).toFixed(4) : "0";
+      R = ms.tp + ms.fn ? (ms.tp / (ms.tp + ms.fn)).toFixed(4) : "0";
+    }
+    rows.push([
+      i + 1, it.name, it.kind,
+      r ? r.image_width : "", r ? r.image_height : "",
+      it.status, dets.length,
+      Object.entries(cnt).map(([k, v]) => `${k}:${v}`).join("; "),
+      r ? r.inference_time_ms : "", r ? r.total_time_ms : "",
+      it.gt && it.gt.boxes ? it.gt.boxes.length : (it.kind === "dataset" ? 0 : ""),
+      ms ? ms.tp : "", ms ? ms.fp : "", ms ? ms.fn : "", P, R,
+      it.error || "",
+    ]);
+  });
+  // \ufeff BOM：Excel 直接双击打开不乱码
+  const csv = "\ufeff" + rows.map((r) => r.map((v) => {
+    const s = String(v ?? "");
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, "0");
+  a.download = `batch-infer-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
 
 $("#btnRun").addEventListener("click", runInference);
 document.addEventListener("keydown", (e) => {
@@ -960,15 +1469,7 @@ async function runInference() {
   btn.textContent = "推理中…";
   try {
     const data = await api("/api/v1/debug/infer", { method: "POST", body: form });
-    state.result = data.result;
-    state.detector = data.detector;
-    renderDetectorKv(data.detector, data.cache);
-    renderCanvas();
-    renderCompare();
-    renderDetections();
-    renderTiming();
-    $("#rawJson").textContent = JSON.stringify(data, null, 2);
-    if ((data.result.warnings || []).length) toast(data.result.warnings[0]);
+    applyResult(data);
   } catch (err) {
     toast(`推理失败：${err.message}`, true);
   } finally {
@@ -1037,16 +1538,80 @@ $("#legend").addEventListener("click", (e) => {
   renderDetections();
 });
 
+/* 画框的公共实现：主画布（适应窗口）与放大查看器（自由缩放/平移）共用。
+   scale 为 CSS 像素 / 原图像素；(dx, dy) 为图片左上角在画布内的偏移；
+   hidden 传图例筛选的隐藏类别集合，放大查看器传 null 表示全画。 */
+function drawScene(c2d, img, scale, dx, dy, opts) {
+  const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+  c2d.drawImage(img, dx, dy, w, h);
+  const hidden = opts.hidden || null;
+
+  // GT：虚线，先画在底层
+  if (opts.showGt && opts.gt && opts.gt.boxes) {
+    c2d.save();
+    c2d.setLineDash([5, 4]);
+    c2d.lineWidth = 1.5;
+    c2d.font = "10px ui-monospace, monospace";
+    for (const box of opts.gt.boxes) {
+      if (hidden && hidden.has(box.class_id)) continue;
+      const meta = classMeta(box.class_id);
+      const x1 = dx + (box.cx - box.w / 2) * w;
+      const y1 = dy + (box.cy - box.h / 2) * h;
+      const bw = Math.max(1, box.w * w);
+      const bh = Math.max(1, box.h * h);
+      c2d.strokeStyle = rgba(meta.color, 0.95);
+      c2d.strokeRect(x1, y1, bw, bh);
+      const label = `GT ${meta.name}`;
+      const tw = c2d.measureText(label).width;
+      c2d.fillStyle = "rgba(255,255,255,.86)";
+      c2d.fillRect(x1, Math.max(dy, y1 - 13), tw + 6, 13);
+      c2d.fillStyle = rgba(meta.color, 1);
+      c2d.fillText(label, x1 + 3, Math.max(dy + 9, y1 - 3));
+    }
+    c2d.restore();
+  }
+
+  // 预测：实线 + 置信度标签
+  for (const det of opts.dets || []) {
+    if (hidden && hidden.has(det.class_id)) continue;
+    const meta = classMeta(det.class_id);
+    const x1 = dx + det.bbox[0] * scale, y1 = dy + det.bbox[1] * scale;
+    const x2 = dx + det.bbox[2] * scale, y2 = dy + det.bbox[3] * scale;
+    c2d.lineWidth = 2;
+    c2d.strokeStyle = rgb(meta.color);
+    c2d.strokeRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
+
+    const label = `${meta.name} ${det.confidence.toFixed(2)}`;
+    c2d.font = "11px ui-monospace, monospace";
+    const tw = c2d.measureText(label).width;
+    const lh = 15;
+    let ly = y1 - lh;
+    if (ly < dy) ly = y2;  // 顶部放不下时贴框底
+    c2d.fillStyle = rgb(meta.color);
+    c2d.fillRect(x1, ly, tw + 8, lh);
+    c2d.fillStyle = "#fff";
+    c2d.fillText(label, x1 + 4, ly + 11);
+  }
+}
+
 function renderCanvas() {
   const img = state.image;
   const empty = $("#canvasEmpty");
   if (!img) {
     canvas.hidden = true;
     empty.hidden = false;
+    $("#btnOrigTab").hidden = true;
     return;
   }
   empty.hidden = true;
   canvas.hidden = false;
+  const orig = currentOrigUrl();
+  if (orig) {
+    $("#btnOrigTab").href = orig;
+    $("#btnOrigTab").hidden = false;
+  } else {
+    $("#btnOrigTab").hidden = true;
+  }
 
   const wrap = $("#canvasWrap");
   const maxW = Math.max(240, wrap.clientWidth - 24);
@@ -1062,58 +1627,13 @@ function renderCanvas() {
   canvas.style.height = `${h}px`;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(img, 0, 0, w, h);
-
-  const sx = w / img.naturalWidth;
-  const sy = h / img.naturalHeight;
-
-  // GT：虚线，先画在底层
-  if ($("#chkGT").checked && state.gt && state.gt.boxes) {
-    ctx.save();
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 1.5;
-    for (const box of state.gt.boxes) {
-      const meta = classMeta(box.class_id);
-      if (state.hiddenClasses.has(box.class_id)) continue;
-      const x1 = (box.cx - box.w / 2) * img.naturalWidth * sx;
-      const y1 = (box.cy - box.h / 2) * img.naturalHeight * sy;
-      const bw = box.w * img.naturalWidth * sx;
-      const bh = box.h * img.naturalHeight * sy;
-      ctx.strokeStyle = rgba(meta.color, 0.95);
-      ctx.strokeRect(x1, y1, bw, bh);
-      ctx.fillStyle = "rgba(255,255,255,.86)";
-      const label = `GT ${meta.name}`;
-      ctx.font = "10px ui-monospace, monospace";
-      const tw = ctx.measureText(label).width;
-      ctx.fillRect(x1, Math.max(0, y1 - 13), tw + 6, 13);
-      ctx.fillStyle = rgba(meta.color, 1);
-      ctx.fillText(label, x1 + 3, Math.max(9, y1 - 3));
-    }
-    ctx.restore();
-  }
-
-  // 预测：实线 + 置信度标签
-  const dets = (state.result && state.result.detections) || [];
-  for (const det of dets) {
-    if (state.hiddenClasses.has(det.class_id)) continue;
-    const meta = classMeta(det.class_id);
-    const x1 = det.bbox[0] * sx, y1 = det.bbox[1] * sy;
-    const x2 = det.bbox[2] * sx, y2 = det.bbox[3] * sy;
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = rgb(meta.color);
-    ctx.strokeRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
-
-    const label = `${meta.name} ${det.confidence.toFixed(2)}`;
-    ctx.font = "11px ui-monospace, monospace";
-    const tw = ctx.measureText(label).width;
-    const lh = 15;
-    let ly = y1 - lh;
-    if (ly < 0) ly = y2;  // 顶部放不下时贴框底
-    ctx.fillStyle = rgb(meta.color);
-    ctx.fillRect(x1, ly, tw + 8, lh);
-    ctx.fillStyle = "#fff";
-    ctx.fillText(label, x1 + 4, ly + 11);
-  }
+  drawScene(ctx, img, scale, 0, 0, {
+    gt: state.gt,
+    dets: (state.result && state.result.detections) || [],
+    showGt: $("#chkGT").checked,
+    showPred: true,
+    hidden: state.hiddenClasses,
+  });
 }
 
 // 悬停查看检测详情
@@ -1141,6 +1661,203 @@ canvas.addEventListener("mousemove", (e) => {
   tip.style.top = `${Math.max(6, e.clientY - wrapRect.top - 10)}px`;
 });
 canvas.addEventListener("mouseleave", () => { $("#tooltip").hidden = true; });
+
+/* ------------------------------------------------------------------ *
+ * 放大查看（lightbox）：滚轮缩放（鼠标为锚）/ 拖拽平移 / 1:1 与适应窗口
+ * ------------------------------------------------------------------ */
+function currentOrigUrl() {
+  if (state.sourceKind === "dataset" && state.datasetPath) return datasetImageUrl(state.datasetPath);
+  if (state.file) return objectUrlFor(state.file);
+  return "";
+}
+
+function openLightbox(opts) {
+  const lb = state.lb;
+  lb.token += 1;
+  const token = lb.token;
+  lb.open = true;
+  lb.img = null;
+  lb.gt = opts.gt || null;
+  lb.dets = opts.dets || [];
+  lb.userScale = null;   // 打开时默认适应窗口
+  lb.panX = 0;
+  lb.panY = 0;
+  $("#lbTitle").textContent = opts.title || "";
+  $("#lbGt").checked = opts.showGt !== false;
+  $("#lbPredWrap").hidden = !opts.allowPred;
+  $("#lbPred").checked = true;
+  const orig = $("#lbOrig");
+  if (opts.origUrl) {
+    orig.href = opts.origUrl;
+    orig.hidden = false;
+  } else {
+    orig.removeAttribute("href");
+    orig.hidden = true;
+  }
+  $("#lightbox").hidden = false;
+  const p = opts.image ? Promise.resolve(opts.image) : loadImage(opts.imageUrl);
+  p.then((img) => {
+    if (!lb.open || lb.token !== token) return;
+    lb.img = img;
+    renderLightbox();
+  }).catch((err) => {
+    if (lb.open && lb.token === token) closeLightbox();
+    toast(`图片加载失败：${err.message}`, true);
+  });
+}
+
+function closeLightbox() {
+  const lb = state.lb;
+  lb.open = false;
+  lb.img = null;
+  lb.gt = null;
+  lb.dets = [];
+  $("#lightbox").hidden = true;
+}
+
+function renderLightbox() {
+  const lb = state.lb;
+  if (!lb.open || !lb.img) return;
+  const dpr = window.devicePixelRatio || 1;
+  const vw = lbStage.clientWidth, vh = lbStage.clientHeight;
+  if (!vw || !vh) return;
+  const bw = Math.round(vw * dpr), bh = Math.round(vh * dpr);
+  if (lbCanvas.width !== bw || lbCanvas.height !== bh) {
+    lbCanvas.width = bw;
+    lbCanvas.height = bh;
+  }
+  const iw = lb.img.naturalWidth, ih = lb.img.naturalHeight;
+  lb.fitScale = Math.min((vw - 24) / iw, (vh - 24) / ih, 1);
+  const scale = lb.userScale ?? lb.fitScale;
+  const w = iw * scale, h = ih * scale;
+  // 图小于视口时固定居中；图大于视口时拖拽范围限制在贴边，不把图拖丢
+  const clampPan = (p, content, view) =>
+    content <= view ? (view - content) / 2 : Math.min(0, Math.max(view - content, p));
+  lb.panX = clampPan(lb.panX, w, vw);
+  lb.panY = clampPan(lb.panY, h, vh);
+  $("#lbPct").textContent = `${Math.round(scale * 100)}%`;
+  lbCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  lbCtx.clearRect(0, 0, vw, vh);
+  drawScene(lbCtx, lb.img, scale, lb.panX, lb.panY, {
+    gt: lb.gt,
+    dets: lb.dets,
+    showGt: $("#lbGt").checked && !!lb.gt,
+    showPred: !$("#lbPredWrap").hidden && $("#lbPred").checked,
+    hidden: null,  // 放大视图用于细查，显示全部类别的框
+  });
+}
+
+function lbZoomAt(cx, cy, factor) {
+  const lb = state.lb;
+  if (!lb.img) return;
+  const cur = lb.userScale ?? lb.fitScale;
+  const next = Math.min(8, Math.max(0.02, cur * factor));
+  const ix = (cx - lb.panX) / cur;
+  const iy = (cy - lb.panY) / cur;
+  lb.userScale = next;
+  lb.panX = cx - ix * next;
+  lb.panY = cy - iy * next;
+  renderLightbox();
+}
+
+$("#lbZoomIn").addEventListener("click", () => lbZoomAt(lbStage.clientWidth / 2, lbStage.clientHeight / 2, 1.25));
+$("#lbZoomOut").addEventListener("click", () => lbZoomAt(lbStage.clientWidth / 2, lbStage.clientHeight / 2, 1 / 1.25));
+$("#lbFit").addEventListener("click", () => {
+  state.lb.userScale = null;
+  state.lb.panX = 0;
+  state.lb.panY = 0;
+  renderLightbox();
+});
+$("#lbActual").addEventListener("click", () => {
+  const lb = state.lb;
+  if (!lb.img) return;
+  lb.userScale = 1;
+  lb.panX = (lbStage.clientWidth - lb.img.naturalWidth) / 2;
+  lb.panY = (lbStage.clientHeight - lb.img.naturalHeight) / 2;
+  renderLightbox();
+});
+$("#lbGt").addEventListener("change", renderLightbox);
+$("#lbPred").addEventListener("change", renderLightbox);
+$("#lbClose").addEventListener("click", closeLightbox);
+
+lbStage.addEventListener("wheel", (e) => {
+  if (!state.lb.open || !state.lb.img) return;
+  e.preventDefault();
+  const r = lbStage.getBoundingClientRect();
+  lbZoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.12 : 1 / 1.12);
+}, { passive: false });
+
+lbStage.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !state.lb.img) return;
+  state.lb.dragging = true;
+  state.lb.lastX = e.clientX;
+  state.lb.lastY = e.clientY;
+  lbStage.classList.add("dragging");
+  lbStage.setPointerCapture(e.pointerId);
+});
+lbStage.addEventListener("pointermove", (e) => {
+  if (!state.lb.dragging) return;
+  state.lb.panX += e.clientX - state.lb.lastX;
+  state.lb.panY += e.clientY - state.lb.lastY;
+  state.lb.lastX = e.clientX;
+  state.lb.lastY = e.clientY;
+  renderLightbox();
+});
+["pointerup", "pointercancel"].forEach((ev) =>
+  lbStage.addEventListener(ev, () => {
+    state.lb.dragging = false;
+    lbStage.classList.remove("dragging");
+  })
+);
+lbStage.addEventListener("dblclick", () => {
+  const lb = state.lb;
+  if (!lb.img) return;
+  if ((lb.userScale ?? lb.fitScale) === 1) {
+    lb.userScale = null;  // 回到适应窗口
+  } else {
+    lb.userScale = 1;
+    lb.panX = (lbStage.clientWidth - lb.img.naturalWidth) / 2;
+    lb.panY = (lbStage.clientHeight - lb.img.naturalHeight) / 2;
+  }
+  renderLightbox();
+});
+
+function openLightboxForCurrent() {
+  if (!state.image) {
+    toast("先选择一张图片");
+    return;
+  }
+  openLightbox({
+    title: state.sourceKind === "dataset" ? state.datasetPath : state.file ? state.file.name : "",
+    image: state.image,
+    origUrl: currentOrigUrl(),
+    gt: state.gt,
+    dets: (state.result && state.result.detections) || [],
+    allowPred: true,
+    showGt: $("#chkGT").checked,
+  });
+}
+
+// 数据集页签直接放大看原图（GT 虚线叠加，便于挑样本 / 查标注）
+function openDatasetLightbox(path) {
+  openLightbox({ title: path, imageUrl: datasetImageUrl(path), origUrl: datasetImageUrl(path), allowPred: false });
+  const token = state.lb.token;
+  api(`/api/v1/debug/dataset/label?path=${encodeURIComponent(path)}`)
+    .then((label) => {
+      if (!state.lb.open || state.lb.token !== token) return;
+      if (label && label.exists) {
+        state.lb.gt = label;
+        renderLightbox();
+      }
+    })
+    .catch(() => {});
+}
+
+$("#btnZoomView").addEventListener("click", openLightboxForCurrent);
+canvas.addEventListener("dblclick", openLightboxForCurrent);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.lb.open) closeLightbox();
+});
 
 /* ------------------------------------------------------------------ *
  * 对比与明细
@@ -1302,17 +2019,40 @@ function renderDataset(data) {
     return;
   }
   grid.innerHTML = data.items.map((item) => `
-    <button class="ds-card" data-path="${escapeHtml(item.path)}" title="${escapeHtml(item.path)}">
-      <img class="ds-thumb" loading="lazy" src="/api/v1/debug/dataset/image?path=${encodeURIComponent(item.path)}" alt="${escapeHtml(item.name)}" />
+    <div class="ds-card" data-path="${escapeHtml(item.path)}" role="button" tabindex="0" title="${escapeHtml(item.path)}（点击选入推理）">
+      <img class="ds-thumb" loading="lazy" src="${datasetImageUrl(item.path)}" alt="${escapeHtml(item.name)}" />
+      <div class="ds-tools">
+        <button class="ds-btn" data-act="view" title="放大查看原图（叠 GT 虚线）">⤢</button>
+        <button class="ds-btn" data-act="add" title="加入批量推理队列">＋</button>
+      </div>
       <div class="ds-meta">
         <div class="ds-name">${escapeHtml(item.name)}</div>
         <div class="ds-sub"><span>${item.size_kb} KB</span><span>${item.has_label ? `${item.label_lines} 框` : "无标注"}</span></div>
       </div>
-    </button>`).join("");
-  grid.querySelectorAll(".ds-card").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    </div>`).join("");
+  grid.querySelectorAll(".ds-card").forEach((card) => {
+    const path = card.dataset.path;
+    card.addEventListener("click", (e) => {
+      const tool = e.target.closest(".ds-btn");
+      if (tool) {
+        if (tool.dataset.act === "view") {
+          openDatasetLightbox(path);
+        } else if (addBatchItem({ kind: "dataset", name: path, path })) {
+          toast(`已加入批量队列（共 ${state.batch.items.length} 张）· 到「推理调试」页签运行`);
+        } else {
+          toast("该图片已在批量队列中");
+        }
+        return;
+      }
       switchTab("infer");
-      setImageFromDataset(btn.dataset.path);
+      setImageFromDataset(path);
+    });
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        switchTab("infer");
+        setImageFromDataset(path);
+      }
     });
   });
 
@@ -1542,7 +2282,10 @@ async function stopTask(jobId) {
  * 初始化
  * ------------------------------------------------------------------ */
 $("#btnRefreshEnv").addEventListener("click", loadEnv);
-window.addEventListener("resize", debounce(renderCanvas, 150));
+window.addEventListener("resize", debounce(() => {
+  renderCanvas();
+  if (state.lb.open) renderLightbox();
+}, 150));
 
 (async function init() {
   syncOutputs();
