@@ -22,6 +22,12 @@ _SCALE_WEIGHT = re.compile(r"yolo\d+[nsmlx]")
 
 
 def parse_args() -> argparse.Namespace:
+    """解析训练命令行参数：配置路径、续训开关与调试用覆盖项。
+
+    覆盖项取值语义：--epochs/--batch/--imgsz 传 0、--device 传空串表示
+    「用配置文件值」；只有真正传入的覆盖项才会打印生效值，
+    并在 meta.json 的 train_args.cli_override 留痕。
+    """
     parser = argparse.ArgumentParser(description="训练行李箱部件检测模型")
     parser.add_argument("--config", default="configs/train.yaml")
     parser.add_argument("--classes", default="configs/classes.yaml")
@@ -66,6 +72,8 @@ def resolve_base_weights(exp_cfg: dict, model_cfg: dict) -> tuple[str, str]:
         base = f"{variant}.pt"
 
     path = Path(base)
+    # 只有根目录下的官方规模权重（yolo26n.pt 这类，文件名即规模）才强校验与
+    # variant 的一致性；自定义权重文件名不含规模语义，不强校验
     is_scale_weight = path.parent == Path(".") and _SCALE_WEIGHT.fullmatch(path.stem)
     if is_scale_weight:
         if variant and variant != path.stem:
@@ -74,6 +82,7 @@ def resolve_base_weights(exp_cfg: dict, model_cfg: dict) -> tuple[str, str]:
                 f"实际加载的是 {base}（规模 {path.stem}）。请把两者改成同一规模，"
                 "或删除 base_weights 由 variant 自动推导。"
             )
+        # 官方规模权重以文件名为准回写 variant，保证 meta.json 记录一致
         variant = path.stem
     elif not variant:
         sys.exit(
@@ -93,7 +102,7 @@ def _clear_stale_artifacts(out_dir: Path) -> None:
     调用时机在训练与验证成功之后：本轮训练中途失败时保留上一轮可用的
     ONNX/评估报告，避免线上模型被“半成品”训练直接废掉。
     """
-    removed: list[str] = []
+    removed: list[str] = []  # 成功删除的条目（相对版本目录），最后统一打印
     # model.onnx 是 export_model 的标准产物；best.onnx 是 discover_model_file
     # 也认可的兼容名（失败导出/历史版本可能残留），两者都必须清掉
     for name in ("model.onnx", "best.onnx"):
@@ -143,7 +152,7 @@ def resolve_load_weights(base_weights: str, out_dir: Path, resume: bool) -> str:
     """
     if not resume:
         return base_weights
-    last_path = out_dir / "weights" / "last.pt"
+    last_path = out_dir / "weights" / "last.pt"  # 上一轮训练写出的断点文件
     if not last_path.exists():
         sys.exit(
             f"--resume 需要断点权重，但未找到: {last_path}\n"
@@ -180,6 +189,7 @@ def collect_train_kwargs(tcfg: dict, aug: dict | None = None) -> dict:
     device 允许写 auto / 留空，规整成 None 交给 ultralytics 自动选择。
     数值类型不做转换：yaml 里应写数字而非字符串，类型不符由 ultralytics 自己报错。
     """
+    # 同名键以 augmentation 为准（dict 合并时后写覆盖先写，见 docstring）
     merged = {**tcfg, **(aug or {})}
 
     legal = _legal_train_keys()
@@ -213,6 +223,12 @@ def collect_train_kwargs(tcfg: dict, aug: dict | None = None) -> dict:
 
 
 def main() -> None:
+    """训练主流程：参数校验 -> 数据划分 -> 迁移学习训练 -> 验证集评估 -> 产物落盘。
+
+    落盘副作用：dataset.yaml、models/<实验名>/weights/{best,last}.pt、meta.json
+    与 configs/ 配置快照；训练与验证都成功后才清理上一轮导出产物
+    （见 _clear_stale_artifacts），中途失败时保留旧 ONNX 供线上继续服务。
+    """
     args = parse_args()
     # 续训的轮次以断点为准（epochs 不在 ultralytics 的 resume 可覆盖白名单里），
     # 同时给 --epochs 会让「明明传了覆盖却没生效」，直接拒绝
@@ -225,16 +241,17 @@ def main() -> None:
     train_cfg = load_yaml(resolve(args.config))
     classes_cfg = load_yaml(resolve(args.classes))
 
+    # 实验名：决定 models/<实验名>/ 产物目录与 meta.json 的 version
     exp = train_cfg["experiment"]["name"]
     model_cfg = train_cfg["model"]
     # 预训练权重与模型规模必须一致：base_weights 缺省时由 variant 推导
     base_weights, variant = resolve_base_weights(train_cfg["experiment"], model_cfg)
-    tcfg = train_cfg["train"]
-    aug = dict(train_cfg.get("augmentation") or {})
+    tcfg = train_cfg["train"]  # train 段超参，与 augmentation 段合并后全量透传
+    aug = dict(train_cfg.get("augmentation") or {})  # 增强参数段；缺省空 dict
     # imgsz 属于 model 段：两处都能配会造成「改了没生效」的歧义
     if "imgsz" in tcfg or "imgsz" in aug:
         sys.exit("imgsz 属于 model 段（model.imgsz），不要在 train/augmentation 段重复配置")
-    out_dir = resolve(train_cfg.get("output", {}).get("dir", "models")) / exp
+    out_dir = resolve(train_cfg.get("output", {}).get("dir", "models")) / exp  # 本实验产物根目录
 
     # 续训必须从本实验的 last.pt 加载（见 resolve_load_weights 的说明）
     load_weights = resolve_load_weights(base_weights, out_dir, args.resume)
@@ -285,6 +302,7 @@ def main() -> None:
     # 续训不会重建检测头，类别数与类别名都必须与断点一致，否则标签 id 会被
     # 静默按新类别解释（V1.5 重排/V1.6 扩类都踩过这个坑）
     if args.resume:
+        # 检测头类别数（nc 取不到按 0 处理 = 跳过校验）
         ckpt_nc = int(getattr(model.model, "nc", 0) or 0)
         expected_nc = len(classes_cfg["classes"])
         if ckpt_nc and ckpt_nc != expected_nc:
@@ -292,6 +310,7 @@ def main() -> None:
                 f"类别数与断点不一致：断点 {ckpt_nc} 类，classes.yaml 有 {expected_nc} 类。\n"
                 "续训不重建检测头，改类别请换 experiment.name 重新训练。"
             )
+        # 断点携带的 id -> 类别名映射，必须与 classes.yaml 完全一致
         ckpt_names = dict(getattr(model, "names", {}) or {})
         expected_names = {int(c["id"]): str(c["name"]) for c in classes_cfg["classes"]}
         if ckpt_names and ckpt_names != expected_names:
@@ -303,10 +322,10 @@ def main() -> None:
 
     # 3. 训练（设计文档 6.1 步骤 5：在验证集上调参由 ultralytics 早停/最优权重机制承接）
     # 命令行覆盖（调试台用）：只影响本次运行，并写进 meta.json 保证产物可追溯
-    epochs = args.epochs or int(tcfg.get("epochs", 100))
-    batch = args.batch or int(tcfg.get("batch", 16))
-    imgsz = args.imgsz or int(model_cfg.get("imgsz", 1280))
-    device_name = args.device or str(tcfg.get("device") or "auto")
+    epochs = args.epochs or int(tcfg.get("epochs", 100))  # 0 = 用配置（缺省 100 轮）
+    batch = args.batch or int(tcfg.get("batch", 16))  # 0 = 用配置（缺省 16）
+    imgsz = args.imgsz or int(model_cfg.get("imgsz", 1280))  # 0 = 用配置（缺省 1280 像素）
+    device_name = args.device or str(tcfg.get("device") or "auto")  # 空串 = 用配置，再缺省 auto
     # 只打印真正被覆盖的项：续训时 epochs 由断点决定，混在里面会让人以为改动了轮次
     overrides = [
         f"{key}={value}"
@@ -323,11 +342,15 @@ def main() -> None:
 
     # train / augmentation 两段的参数全量透传给 ultralytics（键名启动时已校验）
     train_kwargs = collect_train_kwargs({**tcfg, "epochs": epochs, "batch": batch}, aug)
+    # imgsz / device 不在 train 段校验范围，最后统一覆盖：
+    # 优先级 命令行 > train.device > auto（auto 规整为 None 交给 ultralytics 自选）
     train_kwargs.update(
         imgsz=imgsz,
         device=None if device_name in ("auto", "") else device_name,
     )
 
+    # data/project/name/exist_ok/resume 由脚本按约定接管（见 _RESERVED_TRAIN_KEYS），
+    # 其余超参来自 train/augmentation 段全量透传
     model.train(
         data=str(data_yaml),
         project=str(resolve(train_cfg.get("output", {}).get("dir", "models"))),
@@ -357,12 +380,12 @@ def main() -> None:
     save_meta(
         best_path,
         {
-            "version": exp,
-            "created_at": datetime.now().isoformat(timespec="seconds"),
-            "base_weights": base_weights,
-            "variant": variant,
-            "imgsz": imgsz,
-            "train_args": {
+            "version": exp,  # 与版本目录同名，服务端据此展示/定位
+            "created_at": datetime.now().isoformat(timespec="seconds"),  # 秒级 ISO 时间
+            "base_weights": base_weights,  # 溯源：实际加载的预训练权重（续训沿用断点记录）
+            "variant": variant,  # 模型规模（yolo26n/s/m…）
+            "imgsz": imgsz,  # 训练分辨率（像素），评估/导出也按它对齐
+            "train_args": {  # 本次训练关键超参快照（resume 时 epochs 以断点为准）
                 "epochs": epochs,
                 "batch": batch,
                 "device": device_name,
@@ -372,11 +395,11 @@ def main() -> None:
             },
             "classes": [{"id": c["id"], "name": c["name"]} for c in classes_cfg["classes"]],
             "classes_file": args.classes,
-            "metrics_val": {
+            "metrics_val": {  # 验证集整体指标（本轮 best.val 实测，4 位小数）
                 "mAP50": round(float(metrics.box.map50), 4),
                 "mAP50_95": round(float(metrics.box.map), 4),
             },
-            "weights": {
+            "weights": {  # 相对版本目录的权重路径；last.pt 缺失时记 None
                 "best": "weights/best.pt",
                 "last": "weights/last.pt" if (out_dir / "weights" / "last.pt").exists() else None,
             },
