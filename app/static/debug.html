@@ -351,6 +351,9 @@
     max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .lb-check { color: #cbd2d9; }
+  .lb-seg { display: flex; gap: 2px; background: rgba(255,255,255,.10); border-radius: 7px; padding: 2px; }
+  .lb-seg-btn { padding: 3px 10px; border: 0; border-radius: 5px; background: none; color: #cbd2d9; cursor: pointer; font-size: 12px; }
+  .lb-seg-btn.active { background: rgba(255,255,255,.22); color: #fff; font-weight: 600; }
   .lb-zoom { display: flex; align-items: center; gap: 6px; margin-left: auto; }
   .lb-btn {
     min-width: 26px; height: 26px; padding: 0 7px; border-radius: 6px;
@@ -359,9 +362,8 @@
   }
   .lb-btn:hover { background: rgba(255,255,255,.18); }
   .lb-pct { min-width: 46px; text-align: center; font-size: 12px; color: #e5e7eb; font-family: var(--mono); }
-  .lb-orig { color: #93c5fd; font-size: 12px; white-space: nowrap; }
-  .lb-orig:hover { text-decoration: underline; }
-  .lb-stage { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
+  .lb-close { margin-left: 2px; }
+  .lb-stage { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
   .lb-stage.dragging { cursor: grabbing; }
   #lbCanvas { position: absolute; inset: 0; display: block; }
 
@@ -477,7 +479,7 @@
             <div class="legend" id="legend"></div>
             <div class="timing" id="timing"></div>
             <div class="canvas-tools">
-              <a class="btn small ghost" id="btnOrigTab" target="_blank" rel="noreferrer" hidden>原图 ↗</a>
+              <button class="btn small" id="btnOrigView" title="放大查看原始图片（无检测框，不新开窗口）">原图</button>
               <button class="btn small" id="btnZoomView" title="放大查看（双击画布同样生效）">⤢ 放大</button>
             </div>
           </div>
@@ -660,7 +662,11 @@
 <div id="lightbox" hidden>
   <div class="lb-bar">
     <span class="lb-title" id="lbTitle">—</span>
-    <label class="check small lb-check"><input type="checkbox" id="lbGt" /> GT</label>
+    <div class="lb-seg" id="lbModeWrap">
+      <button class="lb-seg-btn" id="lbModeResult" title="叠加 GT 与预测框">结果图</button>
+      <button class="lb-seg-btn" id="lbModeOrig" title="只看原始图片">原图</button>
+    </div>
+    <label class="check small lb-check" id="lbGtWrap"><input type="checkbox" id="lbGt" /> GT</label>
     <label class="check small lb-check" id="lbPredWrap"><input type="checkbox" id="lbPred" /> 预测</label>
     <div class="lb-zoom">
       <button class="lb-btn" id="lbZoomOut" title="缩小">−</button>
@@ -669,7 +675,6 @@
       <button class="lb-btn" id="lbFit" title="适应窗口">适应</button>
       <button class="lb-btn" id="lbActual" title="原始尺寸">1:1</button>
     </div>
-    <a class="lb-orig" id="lbOrig" target="_blank" rel="noreferrer" hidden>原图 ↗</a>
     <button class="lb-btn" id="lbClose" title="关闭（Esc）">✕</button>
   </div>
   <div class="lb-stage" id="lbStage">
@@ -708,7 +713,7 @@ const state = {
   dsTotal: 0,
   viewToken: 0,          // 查看器载图令牌：连点批量结果行时只让最后一次生效
   batch: { items: [], running: false, abort: false },
-  lb: { open: false, img: null, gt: null, dets: [], userScale: null, fitScale: 1, panX: 0, panY: 0, dragging: false, lastX: 0, lastY: 0, token: 0 },
+  lb: { open: false, img: null, gt: null, dets: [], mode: "result", allowMode: true, allowPred: true, userScale: null, fitScale: 1, panX: null, panY: null, dragging: false, lastX: 0, lastY: 0, token: 0 },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -1600,18 +1605,14 @@ function renderCanvas() {
   if (!img) {
     canvas.hidden = true;
     empty.hidden = false;
-    $("#btnOrigTab").hidden = true;
+    $("#btnZoomView").disabled = true;
+    $("#btnOrigView").disabled = true;
     return;
   }
   empty.hidden = true;
   canvas.hidden = false;
-  const orig = currentOrigUrl();
-  if (orig) {
-    $("#btnOrigTab").href = orig;
-    $("#btnOrigTab").hidden = false;
-  } else {
-    $("#btnOrigTab").hidden = true;
-  }
+  $("#btnZoomView").disabled = false;
+  $("#btnOrigView").disabled = false;
 
   const wrap = $("#canvasWrap");
   const maxW = Math.max(240, wrap.clientWidth - 24);
@@ -1665,12 +1666,6 @@ canvas.addEventListener("mouseleave", () => { $("#tooltip").hidden = true; });
 /* ------------------------------------------------------------------ *
  * 放大查看（lightbox）：滚轮缩放（鼠标为锚）/ 拖拽平移 / 1:1 与适应窗口
  * ------------------------------------------------------------------ */
-function currentOrigUrl() {
-  if (state.sourceKind === "dataset" && state.datasetPath) return datasetImageUrl(state.datasetPath);
-  if (state.file) return objectUrlFor(state.file);
-  return "";
-}
-
 function openLightbox(opts) {
   const lb = state.lb;
   lb.token += 1;
@@ -1679,21 +1674,16 @@ function openLightbox(opts) {
   lb.img = null;
   lb.gt = opts.gt || null;
   lb.dets = opts.dets || [];
+  lb.mode = opts.mode === "orig" ? "orig" : "result";
+  lb.allowMode = opts.allowMode !== false;
+  lb.allowPred = !!opts.allowPred;
   lb.userScale = null;   // 打开时默认适应窗口
-  lb.panX = 0;
-  lb.panY = 0;
+  lb.panX = null;        // null = 首次渲染时居中落位
+  lb.panY = null;
   $("#lbTitle").textContent = opts.title || "";
   $("#lbGt").checked = opts.showGt !== false;
-  $("#lbPredWrap").hidden = !opts.allowPred;
   $("#lbPred").checked = true;
-  const orig = $("#lbOrig");
-  if (opts.origUrl) {
-    orig.href = opts.origUrl;
-    orig.hidden = false;
-  } else {
-    orig.removeAttribute("href");
-    orig.hidden = true;
-  }
+  syncLightboxControls();
   $("#lightbox").hidden = false;
   const p = opts.image ? Promise.resolve(opts.image) : loadImage(opts.imageUrl);
   p.then((img) => {
@@ -1715,6 +1705,27 @@ function closeLightbox() {
   $("#lightbox").hidden = true;
 }
 
+// 结果图 / 原图模式切换：原图模式只渲染图片本身，不叠任何框
+function syncLightboxControls() {
+  const lb = state.lb;
+  $("#lbModeWrap").hidden = !lb.allowMode;
+  $("#lbModeResult").classList.toggle("active", lb.mode === "result");
+  $("#lbModeOrig").classList.toggle("active", lb.mode === "orig");
+  const overlays = lb.mode === "result";
+  $("#lbGtWrap").hidden = !overlays;
+  $("#lbPredWrap").hidden = !overlays || !lb.allowPred;
+}
+
+function lbSetMode(mode) {
+  if (state.lb.mode === mode) return;
+  state.lb.mode = mode;
+  syncLightboxControls();
+  renderLightbox();
+}
+
+$("#lbModeResult").addEventListener("click", () => lbSetMode("result"));
+$("#lbModeOrig").addEventListener("click", () => lbSetMode("orig"));
+
 function renderLightbox() {
   const lb = state.lb;
   if (!lb.open || !lb.img) return;
@@ -1730,19 +1741,25 @@ function renderLightbox() {
   lb.fitScale = Math.min((vw - 24) / iw, (vh - 24) / ih, 1);
   const scale = lb.userScale ?? lb.fitScale;
   const w = iw * scale, h = ih * scale;
-  // 图小于视口时固定居中；图大于视口时拖拽范围限制在贴边，不把图拖丢
-  const clampPan = (p, content, view) =>
-    content <= view ? (view - content) / 2 : Math.min(0, Math.max(view - content, p));
+  // panX/panY 为 null 表示「居中落位」；拖拽范围：图大于视口时贴边钳制，
+  // 图小于视口时允许在左右/上下留白内滑动——拖拽始终有反馈，不会感觉锁死
+  if (lb.panX === null) lb.panX = (vw - w) / 2;
+  if (lb.panY === null) lb.panY = (vh - h) / 2;
+  const clampPan = (p, content, view) => {
+    const lo = Math.min(0, view - content), hi = Math.max(0, view - content);
+    return Math.min(hi, Math.max(lo, p));
+  };
   lb.panX = clampPan(lb.panX, w, vw);
   lb.panY = clampPan(lb.panY, h, vh);
   $("#lbPct").textContent = `${Math.round(scale * 100)}%`;
   lbCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   lbCtx.clearRect(0, 0, vw, vh);
+  const overlays = lb.mode === "result";  // 原图模式只画图片本身
   drawScene(lbCtx, lb.img, scale, lb.panX, lb.panY, {
     gt: lb.gt,
     dets: lb.dets,
-    showGt: $("#lbGt").checked && !!lb.gt,
-    showPred: !$("#lbPredWrap").hidden && $("#lbPred").checked,
+    showGt: overlays && $("#lbGt").checked && !!lb.gt,
+    showPred: overlays && !$("#lbPredWrap").hidden && $("#lbPred").checked,
     hidden: null,  // 放大视图用于细查，显示全部类别的框
   });
 }
@@ -1764,16 +1781,16 @@ $("#lbZoomIn").addEventListener("click", () => lbZoomAt(lbStage.clientWidth / 2,
 $("#lbZoomOut").addEventListener("click", () => lbZoomAt(lbStage.clientWidth / 2, lbStage.clientHeight / 2, 1 / 1.25));
 $("#lbFit").addEventListener("click", () => {
   state.lb.userScale = null;
-  state.lb.panX = 0;
-  state.lb.panY = 0;
+  state.lb.panX = null;
+  state.lb.panY = null;
   renderLightbox();
 });
 $("#lbActual").addEventListener("click", () => {
   const lb = state.lb;
   if (!lb.img) return;
   lb.userScale = 1;
-  lb.panX = (lbStage.clientWidth - lb.img.naturalWidth) / 2;
-  lb.panY = (lbStage.clientHeight - lb.img.naturalHeight) / 2;
+  lb.panX = null;
+  lb.panY = null;
   renderLightbox();
 });
 $("#lbGt").addEventListener("change", renderLightbox);
@@ -1784,18 +1801,20 @@ lbStage.addEventListener("wheel", (e) => {
   if (!state.lb.open || !state.lb.img) return;
   e.preventDefault();
   const r = lbStage.getBoundingClientRect();
-  lbZoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.12 : 1 / 1.12);
+  lbZoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.2 : 1 / 1.2);
 }, { passive: false });
 
 lbStage.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || !state.lb.img) return;
+  e.preventDefault();  // 阻止拖拽选中页面文本 / 触发原生拖动
   state.lb.dragging = true;
   state.lb.lastX = e.clientX;
   state.lb.lastY = e.clientY;
   lbStage.classList.add("dragging");
-  lbStage.setPointerCapture(e.pointerId);
+  // 捕获失败也不影响拖拽：move/up 都绑在 window 上，指针移出舞台不会卡死
+  try { lbStage.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
 });
-lbStage.addEventListener("pointermove", (e) => {
+window.addEventListener("pointermove", (e) => {
   if (!state.lb.dragging) return;
   state.lb.panX += e.clientX - state.lb.lastX;
   state.lb.panY += e.clientY - state.lb.lastY;
@@ -1804,7 +1823,7 @@ lbStage.addEventListener("pointermove", (e) => {
   renderLightbox();
 });
 ["pointerup", "pointercancel"].forEach((ev) =>
-  lbStage.addEventListener(ev, () => {
+  window.addEventListener(ev, () => {
     state.lb.dragging = false;
     lbStage.classList.remove("dragging");
   })
@@ -1812,17 +1831,14 @@ lbStage.addEventListener("pointermove", (e) => {
 lbStage.addEventListener("dblclick", () => {
   const lb = state.lb;
   if (!lb.img) return;
-  if ((lb.userScale ?? lb.fitScale) === 1) {
-    lb.userScale = null;  // 回到适应窗口
-  } else {
-    lb.userScale = 1;
-    lb.panX = (lbStage.clientWidth - lb.img.naturalWidth) / 2;
-    lb.panY = (lbStage.clientHeight - lb.img.naturalHeight) / 2;
-  }
+  // 适应窗口 ↔ 1:1 来回切，切完居中
+  lb.userScale = (lb.userScale ?? lb.fitScale) === 1 ? null : 1;
+  lb.panX = null;
+  lb.panY = null;
   renderLightbox();
 });
 
-function openLightboxForCurrent() {
+function openLightboxForCurrent(mode) {
   if (!state.image) {
     toast("先选择一张图片");
     return;
@@ -1830,17 +1846,18 @@ function openLightboxForCurrent() {
   openLightbox({
     title: state.sourceKind === "dataset" ? state.datasetPath : state.file ? state.file.name : "",
     image: state.image,
-    origUrl: currentOrigUrl(),
     gt: state.gt,
     dets: (state.result && state.result.detections) || [],
     allowPred: true,
+    allowMode: true,
+    mode: mode,
     showGt: $("#chkGT").checked,
   });
 }
 
 // 数据集页签直接放大看原图（GT 虚线叠加，便于挑样本 / 查标注）
 function openDatasetLightbox(path) {
-  openLightbox({ title: path, imageUrl: datasetImageUrl(path), origUrl: datasetImageUrl(path), allowPred: false });
+  openLightbox({ title: path, imageUrl: datasetImageUrl(path), allowPred: false, allowMode: false });
   const token = state.lb.token;
   api(`/api/v1/debug/dataset/label?path=${encodeURIComponent(path)}`)
     .then((label) => {
@@ -1853,8 +1870,9 @@ function openDatasetLightbox(path) {
     .catch(() => {});
 }
 
-$("#btnZoomView").addEventListener("click", openLightboxForCurrent);
-canvas.addEventListener("dblclick", openLightboxForCurrent);
+$("#btnZoomView").addEventListener("click", () => openLightboxForCurrent());
+$("#btnOrigView").addEventListener("click", () => openLightboxForCurrent("orig"));
+canvas.addEventListener("dblclick", () => openLightboxForCurrent());
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.lb.open) closeLightbox();
 });
