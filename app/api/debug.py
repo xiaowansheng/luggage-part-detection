@@ -92,7 +92,7 @@ page_router = APIRouter(
     include_in_schema=False, dependencies=[Depends(_local_only)]
 )
 
-_STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+_STATIC_DIR = Path(__file__).resolve().parent.parent / "static"  # 调试页所在目录（app/static）
 
 
 @page_router.get("/debug")
@@ -112,6 +112,7 @@ def debug_page():
 # ---------------------------------------------------------------------------
 
 def _cache(request: Request):
+    """取调试检测器缓存（DebugDetectorCache）；调试台未启用时 404。"""
     cache = getattr(request.app.state, "debug_infer", None)
     if cache is None:
         raise errors.not_found("调试台未启用（SUITCASE_DEBUG_PAGE_ENABLED=false）")
@@ -119,6 +120,7 @@ def _cache(request: Request):
 
 
 def _jobs(request: Request):
+    """取脚本任务管理器（DebugJobManager）；调试台未启用时 404。"""
     manager = getattr(request.app.state, "debug_jobs", None)
     if manager is None:
         raise errors.not_found("调试台未启用（SUITCASE_DEBUG_PAGE_ENABLED=false）")
@@ -149,6 +151,7 @@ def _safe_image_path(request: Request, rel: str) -> Path:
 
 
 def _label_path(request: Request, rel: str) -> Path:
+    """由图片相对路径推 YOLO 标注文件路径：labels 目录下同名 .txt（保留 split 子目录结构）。"""
     settings = request.app.state.settings
     _, labels_dir = debug_env.dataset_dirs(settings)
     return labels_dir / Path(rel).with_suffix(".txt")
@@ -190,6 +193,12 @@ def _parse_label(path: Path) -> dict:
 
 @router.get("/env", summary="依赖版本、GPU、数据集、模型与配置快照")
 async def env(request: Request):
+    """环境快照：依赖版本、GPU、数据集/模型清单、难例库与训练/服务配置（debug_env.probe）。
+
+    probe 放线程池执行（首次探测要 import torch，耗时数秒）；返回前用运行中的
+    检测器覆盖 server 段的 backend/model_version/device/imgsz/model_file——
+    配置 auto 时真实后端以服务实例为准。
+    """
     settings = request.app.state.settings
     catalog = request.app.state.catalog
     detector = request.app.state.detector
@@ -220,6 +229,11 @@ def dataset_images(
     limit: int = Query(60, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
+    """分页列数据集图片（带标注行数，便于挑样本）。
+
+    split 非法时 422；split 为空时列扁平原始目录，该目录为空但已划分时退化
+    汇总各 split（见 debug_env.list_images）。
+    """
     settings = request.app.state.settings
     if split and split not in debug_env.SPLITS:
         raise errors.invalid_request(f"split 只能是 {list(debug_env.SPLITS)} 或空")
@@ -228,6 +242,7 @@ def dataset_images(
 
 @router.get("/dataset/image", summary="按相对路径返回数据集图片")
 def dataset_image(request: Request, path: str = Query(..., description="相对 images 根的路径")):
+    """返回数据集图片二进制（media type 按扩展名推断）；路径校验见 _safe_image_path（422/415/404）。"""
     file = _safe_image_path(request, path)
     media_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
     return FileResponse(file, media_type=media_type, headers={"Cache-Control": "no-store"})
@@ -235,6 +250,7 @@ def dataset_image(request: Request, path: str = Query(..., description="相对 i
 
 @router.get("/dataset/label", summary="返回该图的 YOLO 标注框（GT）")
 def dataset_label(request: Request, path: str = Query(...)):
+    """返回该图的 YOLO GT 标注框（归一化 cx/cy/w/h）；标注文件缺失时 exists=false，页面不叠加虚线。"""
     image = _safe_image_path(request, path)
     label = _label_path(request, path)
     data = _parse_label(label)
@@ -259,6 +275,13 @@ async def debug_infer(
     associate: bool | None = Form(default=None),
     visualize: bool = Form(default=False, description="附带服务端渲染的标注图 base64"),
 ):
+    """带参数覆盖的调试推理：上传图片（file）与数据集图片（dataset_path）二选一，都不给则 400。
+
+    conf/iou/imgsz/two_stage/associate 为 None 时沿用服务配置；推理走独立的
+    DebugDetectorCache（按参数签名缓存检测器实例，最多 3 份 LRU），不写难例库、
+    不复用全局推理信号量——任何覆盖都不会串到 app.state.detector 主检测器。
+    图片为空 400、超上限 413；检测器加载失败 422。
+    """
     settings = request.app.state.settings
 
     if file is not None and file.filename:
@@ -296,6 +319,7 @@ async def debug_infer(
 
 @router.post("/detectors/reload", summary="清空调试检测器缓存（训练出新权重后重新发现）")
 def reload_detectors(request: Request):
+    """清空调试检测器缓存：训练/导出产出新权重后无需重启，下次调试推理重新发现 models/ 下的文件。"""
     cleared = _cache(request).invalidate()
     return ok({"cleared": cleared, "models": debug_env.list_models()})
 
@@ -306,28 +330,33 @@ def reload_detectors(request: Request):
 
 @router.get("/tasks", summary="脚本任务列表（新的在前，不含日志正文）")
 def list_tasks(request: Request):
+    """脚本任务列表：新任务在前，仅返回元信息不含日志正文。"""
     return ok(_jobs(request).list())
 
 
 @router.post("/tasks", status_code=202, summary="启动训练 / 评估 / 导出任务")
 def start_task(request: Request, payload: DebugTaskRequest):
+    """启动训练/评估/导出脚本任务（202）：仅接收结构化参数，argv 由服务端拼装；并发达到上限时 429。"""
     job = _jobs(request).start(payload)
     return ok(job.to_dict(cursor=job.total_lines))
 
 
 @router.get("/tasks/{job_id}", summary="任务状态与增量日志（cursor=上次的 next_cursor）")
 def get_task(request: Request, job_id: str, cursor: int = Query(0, ge=0)):
+    """任务状态与增量日志：cursor 传上次响应的 next_cursor（绝对行号），只返回新增行；任务不存在 404。"""
     return ok(_jobs(request).snapshot(job_id, cursor=cursor))
 
 
 @router.post("/tasks/{job_id}/stop", summary="停止任务（结束整棵进程树）")
 def stop_task(request: Request, job_id: str):
+    """停止任务：结束整棵进程树（含 dataloader worker 等子进程）；任务不存在 404、已结束 400。"""
     job = _jobs(request).stop(job_id)
     return ok(job.to_dict())
 
 
 @router.get("/tasks/{job_id}/log", summary="下载任务完整日志")
 def download_task_log(request: Request, job_id: str):
+    """下载任务完整日志（attachment 下载）；任务不存在 404。"""
     manager = _jobs(request)
     # 优先流式返回落盘文件：长训练日志可达数百 MB，不应整段读进内存
     path = manager.log_file(job_id)

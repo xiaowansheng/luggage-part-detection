@@ -11,10 +11,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+# 脚本任务类型白名单：服务端按 kind 选择 scripts/ 下对应脚本（前端不传命令行）
 DebugTaskKind = Literal["train", "evaluate", "export"]
 
 
 class DebugTaskRequest(BaseModel):
+    """脚本任务启动请求：kind + 可选覆盖参数，argv 由服务端拼装（见 services/debug_jobs.py）。"""
     kind: DebugTaskKind = Field(description="train=训练 / evaluate=评估 / export=导出 ONNX")
 
     # ---- 训练参数（缺省走 configs/train.yaml，仅调试时覆盖）----
@@ -34,18 +36,19 @@ class DebugTaskRequest(BaseModel):
     )
 
     # ---- 评估参数 ----
-    split: Literal["train", "val", "test"] = "test"
+    split: Literal["train", "val", "test"] = "test"  # 评估用的数据集划分，仅 evaluate 使用
 
     # ---- 评估 / 导出：权重路径（相对仓库根，空 = 脚本自动发现最新版本）----
-    weights: str = ""
+    weights: str = ""  # 仅 evaluate / export 使用；取值合法性见 _check_weights
 
     # ---- 导出参数 ----
-    head: Literal["one-to-many", "end-to-end"] = "one-to-many"
-    no_dynamic: bool = False
+    head: Literal["one-to-many", "end-to-end"] = "one-to-many"  # 导出头形态：one-to-many 需 NMS，end-to-end 免 NMS
+    no_dynamic: bool = False  # True 时关闭动态 batch（对应脚本 --no-dynamic）
 
     @field_validator("weights")
     @classmethod
     def _check_weights(cls, value: str) -> str:
+        """weights 非空时校验：必须为仓库内相对路径（防绝对路径与目录穿越）且后缀为 .pt/.onnx。"""
         value = value.strip()
         if not value:
             return value

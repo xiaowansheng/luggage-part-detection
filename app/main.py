@@ -26,10 +26,11 @@ from app.services.debug_jobs import DebugJobManager
 from app.utils.classes import load_class_catalog
 from app.utils.image import new_request_id
 
-logger = logging.getLogger("suitcase")
+logger = logging.getLogger("suitcase")  # 应用统一日志命名空间（输出格式由 _setup_logging 配置在根 logger 上）
 
 
 def _setup_logging(level: str) -> None:
+    """初始化根日志：级别取配置 log_level（非法值回退 INFO），格式统一为「时间 级别 [模块名] 消息」。"""
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
@@ -50,6 +51,11 @@ async def _batch_purge_loop(app_: FastAPI) -> None:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    """装配应用：检测器与类别目录、批量任务管理器、调试台、请求追踪中间件与三个异常处理器。
+
+    settings 缺省时从环境变量/.env 构建；启动期加载类别目录/模型权重失败会直接抛错
+    （fail fast）。调试台路由按 settings.debug_page_enabled 决定是否注册。
+    """
     settings = settings or Settings()
     _setup_logging(settings.log_level)
 
@@ -58,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app_: FastAPI):
+        """启动/关闭生命周期：启动时挂起批量任务清理循环；关闭时取消循环并结束调试台拉起的子进程。"""
         # 周期清理过期批量任务（默认每小时一次）：不再依赖新请求触发，
         # 长期无提交时过期任务也能正常回收
         purge_task = asyncio.create_task(_batch_purge_loop(app_))
@@ -110,6 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---- 请求追踪：request_id 生成/透传（设计文档 7.1 字段约定）----
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next):
+        """请求追踪（设计文档 7.1）：透传调用方 X-Request-ID，缺省生成新 id，响应头原样回传。"""
         request_id = request.headers.get("X-Request-ID") or new_request_id()
         request.state.request_id = request_id
         response = await call_next(request)
@@ -119,6 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---- 统一错误结构：{code, message, data}（设计文档 7.1）----
     @app.exception_handler(ApiError)
     async def api_error_handler(request: Request, exc: ApiError):
+        """业务异常（ApiError）→ 统一错误体 {code, message, data}（设计文档 7.1），HTTP 状态码取自异常。"""
         return JSONResponse(
             status_code=exc.status_code,
             content={"code": exc.code, "message": exc.message, "data": None},
@@ -127,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(request: Request, exc: RequestValidationError):
+        """FastAPI 参数校验失败 → 422 统一错误体；message 只带前 3 条错误，避免响应过长。"""
         return JSONResponse(
             status_code=422,
             content={
@@ -138,6 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def unhandled_error_handler(request: Request, exc: Exception):
+        """兕底异常处理器：记完整堆栈日志后返回 500 通用文案，不向客户端泄露内部细节。"""
         logger.exception("未处理异常 request_id=%s", getattr(request.state, "request_id", ""))
         return JSONResponse(
             status_code=500,

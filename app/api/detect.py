@@ -35,8 +35,10 @@ from app.services.batch import BatchJobManager, check_batch_limit
 
 router = APIRouter(prefix="/api/v1")
 
+# 进程启动时刻（Unix 秒）：/health 的 uptime_seconds 以此为基准
 _STARTED_AT = time.time()
 
+# 单图接口 openapi_extra 的 requestBody 描述：multipart 与 JSON Base64 两种上传方式
 _DETECT_REQUEST_BODY = {
     "required": True,
     "content": {
@@ -66,6 +68,7 @@ _DETECT_REQUEST_BODY = {
     },
 }
 
+# 批量接口 openapi_extra 的 requestBody 描述：仅 JSON 图片引用列表（不接收文件直传）
 _BATCH_REQUEST_BODY = {
     "required": True,
     "content": {
@@ -91,14 +94,17 @@ _BATCH_REQUEST_BODY = {
 
 
 def _get_detector(request: Request):
+    """取主检测器实例（create_app 启动时装配到 app.state.detector）。"""
     return request.app.state.detector
 
 
 def _get_batch_manager(request: Request) -> BatchJobManager:
+    """取批量任务管理器实例（app.state.batch_manager）。"""
     return request.app.state.batch_manager
 
 
 async def _read_upload(file: UploadFile, settings) -> bytes:
+    """读取 multipart 上传文件：空文件 400，超过 settings.max_upload_bytes 413，成功返回图片字节。"""
     # 有界读取：最多读 max+1 字节。multipart 已由 Starlette 落临时盘，这里不
     # 再把超大文件一次性读进内存（无 Content-Length 的 chunked 请求同样受益）
     data = await file.read(settings.max_upload_bytes + 1)
@@ -192,6 +198,12 @@ async def detect(
     request: Request,
     visualize: bool = Query(False, description="是否返回检测标注图（base64 PNG）"),
 ):
+    """单图识别：按 Content-Type 读取图片 → 全局信号量限流 → 线程池推理 → 输出过模型校验。
+
+    错误码语义集中在读取与推理链路：400 空文件/缺字段、413 大小超限、
+    415 非 JPEG/PNG、422 请求体/base64/解码失败（见 _read_image_body 与
+    run_inference 的输入校验）。
+    """
     settings = request.app.state.settings
     detector = _get_detector(request)
     image_bytes = await _read_image_body(request, settings)
@@ -220,6 +232,12 @@ async def detect(
     openapi_extra={"requestBody": _BATCH_REQUEST_BODY},
 )
 async def detect_batch(request: Request):
+    """批量识别提交（202 Accepted）：校验请求体大小与图片数量后建异步任务，立即返回 job_id。
+
+    仅接收 URL / 内网路径引用，不接收文件直传（V1.3 7.1）。错误码：413 请求体超限、
+    422 请求体校验失败、400 数量为 0 或超上限、429 并发任务已达上限；进度与结果
+    凭 job_id 轮询 GET /detect/batch/{job_id}。
+    """
     settings = request.app.state.settings
 
     # 请求体大小兜底校验（V1.3 7.2：网关为第一道防线，应用层再校验一次；
@@ -260,6 +278,7 @@ async def detect_batch(request: Request):
     summary="查询批量任务状态与结果（PARTIAL_SUCCESS 时 summary 含成功/失败计数与逐图错误码）",
 )
 def get_batch_job(request: Request, job_id: str):
+    """查询批量任务状态与结果（PARTIAL_SUCCESS 时含逐图错误码）；任务不存在或已过期清理后 404。"""
     manager = _get_batch_manager(request)
     job = manager.get(job_id)
     if job is None:
@@ -271,6 +290,7 @@ def get_batch_job(request: Request, job_id: str):
 
 @router.get("/health", summary="健康检查")
 def health(request: Request):
+    """健康检查：返回实际后端、模型版本与进程存活时长（uptime_seconds，秒）。"""
     detector = _get_detector(request)
     data = HealthData(
         backend=detector.backend,
@@ -282,6 +302,7 @@ def health(request: Request):
 
 @router.get("/model/info", summary="模型版本、类别及运行配置")
 def model_info(request: Request):
+    """模型元信息：版本、后端、设备、推理分辨率、阈值与类别表；输出过 ModelInfoData 校验后返回。"""
     detector = _get_detector(request)
     info = detector.info()
     ModelInfoData.model_validate(info)
