@@ -53,16 +53,21 @@ _END2END_MAX_DET = 300
 
 @dataclass
 class RawDetection:
+    """后端输出的单个原始检测框：流水线内部的中间形态，尚未做关联/序列化。"""
+
     class_id: int  # classes.yaml 权威 id
-    confidence: float
+    confidence: float  # [0,1]，后端原始置信度
     bbox: tuple[float, float, float, float]  # x1, y1, x2, y2，原图像素坐标
     suitcase_id: int = 0  # 部件-箱体关联（设计文档 V1.2 4.5）：0 未启用 / -1 未知 / 1~N 箱体编号
 
 
 class BaseDetector(ABC):
-    backend: str = "abstract"
+    """检测后端基类：约定 detect() 接口、info() 元数据与跨后端共用的属性回退。"""
+
+    backend: str = "abstract"  # 后端标识，子类覆盖；写入 /model/info 与日志
 
     def __init__(self, catalog: ClassCatalog, settings: Settings):
+        """保存类别表与全局配置；版本/设备/输入尺寸由子类按模型事实覆盖。"""
         self.catalog = catalog
         self.settings = settings
         self.model_version = settings.model_version
@@ -72,6 +77,7 @@ class BaseDetector(ABC):
         """返回（检测结果列表, 纯推理耗时毫秒）。"""
 
     def info(self) -> dict:
+        """模型元数据快照（/model/info 数据源）：版本、后端、设备、推理尺寸、阈值与类别表。"""
         return {
             "model_version": self.model_version,
             "backend": self.backend,
@@ -94,10 +100,12 @@ class BaseDetector(ABC):
 
     @property
     def device_name(self) -> str:
+        """当前设备名：子类在 __init__ 写入 _device，未设置时按 cpu 报告。"""
         return getattr(self, "_device", "cpu")
 
     @property
     def imgsz(self) -> int:
+        """推理输入边长：子类从模型/meta 解析，未设置时回退全局配置。"""
         return getattr(self, "_imgsz", self.settings.inference_image_size)
 
 
@@ -131,6 +139,7 @@ def discover_model_file(
                 break
     if not candidates:
         return None
+    # 跨版本按修改时间取最新：新训练导出的版本目录自然胜出
     return max(candidates, key=lambda p: p.stat().st_mtime)
 
 
@@ -141,6 +150,7 @@ def _meta_class_names(raw) -> list[str]:
     if isinstance(raw, dict):
 
         def _key(item):
+            # 排序键二元组：首位 0/1 让数字键排在字符串键之前，保证顺序确定
             try:
                 return (0, int(item[0]))
             except (TypeError, ValueError):
@@ -159,6 +169,11 @@ def _meta_class_names(raw) -> list[str]:
 
 
 def _resolve_device(name: str) -> str:
+    """解析设备名：显式指定原样返回；auto 按 torch 可用性探测 cuda/cpu。
+
+    torch 未安装或探测失败一律退回 cpu——部署环境可能只装 ONNX Runtime，
+    不应因设备探测阻断服务启动。
+    """
     if name and name != "auto":
         return name
     try:
@@ -174,20 +189,23 @@ def _resolve_device(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 class UltralyticsDetector(BaseDetector):
+    """Ultralytics .pt 后端：letterbox/NMS/坐标还原全部交给 YOLO 库，本类只做类别映射。"""
+
     backend = "ultralytics"
 
     def __init__(self, weights: Path, catalog: ClassCatalog, settings: Settings):
+        """加载 .pt 权重并核对类别映射；权重里类别体系之外的类别告警后忽略。"""
         super().__init__(catalog, settings)
         from ultralytics import YOLO  # 延迟导入，服务端可不装训练依赖
 
-        meta = load_meta(weights)
+        meta = load_meta(weights)  # 训练脚本写入的 meta.json：imgsz/版本名等推理侧事实
         self.model_version = resolve_version(weights, settings.model_version)
         self._imgsz = int(meta.get("imgsz") or settings.inference_image_size)
         self._device = _resolve_device(settings.device)
         self.model = YOLO(str(weights))
         # 检查类别映射：模型类别名 -> 权威类别 id
         self._name_to_id = {c.name: c.id for c in catalog.classes}
-        ckpt_names = dict(self.model.names)
+        ckpt_names = dict(self.model.names)  # 权重内的训练类别表（模型 id -> 类别名）
         unknown = [n for n in ckpt_names.values() if n not in self._name_to_id]
         if unknown:
             logger.warning("模型中存在类别体系之外的类别，将忽略: %s", unknown)
@@ -197,6 +215,11 @@ class UltralyticsDetector(BaseDetector):
         )
 
     def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
+        """库托管推理：predict() 内部完成 letterbox/NMS，直接输出原图像素坐标。
+
+        耗时口径是 predict() 全程（含库内预处理与 NMS），比 ONNX 后端只计
+        session.run 的口径宽，对比两后端延迟时需留意。
+        """
         t0 = time.perf_counter()
         results = self.model.predict(
             source=image,
@@ -214,7 +237,7 @@ class UltralyticsDetector(BaseDetector):
             class_name = self.model.names[int(box.cls.item())]
             class_id = self._name_to_id.get(class_name)
             if class_id is None:
-                continue
+                continue  # 体系外类别直接丢弃（__init__ 已统一告警，此处不再刷屏）
             x1, y1, x2, y2 = (float(v) for v in box.xyxy[0].tolist())
             detections.append(
                 RawDetection(
@@ -236,7 +259,7 @@ def nms_numpy(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> li
         return []
     x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
     areas = np.maximum(x2 - x1, 0) * np.maximum(y2 - y1, 0)
-    order = scores.argsort()[::-1]
+    order = scores.argsort()[::-1]  # 置信度降序贪心：每轮保留最高分框，抑制与其重叠超阈值的框
     keep: list[int] = []
     while order.size > 0:
         i = int(order[0])
@@ -250,7 +273,7 @@ def nms_numpy(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> li
         iy2 = np.minimum(y2[i], y2[rest])
         inter = np.maximum(ix2 - ix1, 0) * np.maximum(iy2 - iy1, 0)
         union = areas[i] + areas[rest] - inter
-        iou = inter / np.maximum(union, 1e-9)
+        iou = inter / np.maximum(union, 1e-9)  # 1e-9 防退化框（零面积）除零
         order = rest[iou <= iou_threshold]
     return keep
 
@@ -270,6 +293,7 @@ def multiclass_nms(
         idx = np.where(class_ids == cls)[0]
         kept = nms_numpy(boxes[idx], scores[idx], iou_threshold)
         keep.extend(idx[k] for k in kept)
+    # 跨类别合并后统一按置信度降序：NMS 按类别隔离执行，类间无竞争
     keep.sort(key=lambda i: -scores[i])
     return keep[:max_det]
 
@@ -290,15 +314,23 @@ def _looks_end2end(output_shape) -> bool:
 
 
 class OnnxDetector(BaseDetector):
+    """ONNX Runtime 后端：自行实现 letterbox、解码、置信度过滤、NMS 与坐标还原。
+
+    兼容 YOLO26 双头的两种导出布局：one-to-many（锚点头，需 NMS）与
+    one-to-one（端到端头，模型内已去重，不再 NMS），解码分支见 detect()。
+    """
+
     backend = "onnx"
 
     def __init__(self, weights: Path, catalog: ClassCatalog, settings: Settings):
+        """建会话并探测输入尺寸与输出头布局，构建「输出通道 -> 当前类别 id」映射表。"""
         super().__init__(catalog, settings)
         import onnxruntime as ort
 
         meta = load_meta(weights)
         self.model_version = resolve_version(weights, settings.model_version)
         self._device = _resolve_device(settings.device)
+        # CUDA 列首位：ORT 初始化失败会自动落到 CPUExecutionProvider，不抛错
         providers = (
             ["CUDAExecutionProvider", "CPUExecutionProvider"]
             if self._device.startswith("cuda")
@@ -307,6 +339,7 @@ class OnnxDetector(BaseDetector):
         self.session = ort.InferenceSession(str(weights), providers=providers)
         self.input_name = self.session.get_inputs()[0].name
         input_shape = self.session.get_inputs()[0].shape  # e.g. ['batch',3,1280,1280]
+        # 动态导出时 H/W 是符号维度取不到 int，回退 meta.json / 全局配置
         static_hw = [v for v in input_shape[2:4] if isinstance(v, int)]
         self._imgsz = int(static_hw[-1]) if static_hw else int(
             meta.get("imgsz") or settings.inference_image_size
@@ -374,6 +407,11 @@ class OnnxDetector(BaseDetector):
         )
 
     def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
+        """单图推理：letterbox -> 归一化 -> session.run -> 按 head 布局分支解码。
+
+        anchor（one-to-many）走 argmax + 置信度过滤 + 多类 NMS；
+        end2end（one-to-one）输出已是最终检测，直接解码还原（_decode_end2end）。
+        """
         lb: LetterboxResult = letterbox(image, self._imgsz)
         # HWC RGB uint8 -> NCHW float32 /255
         tensor = lb.image.astype(np.float32) / 255.0
@@ -396,6 +434,7 @@ class OnnxDetector(BaseDetector):
         class_ids = class_scores.argmax(axis=1)
         confidences = class_scores.max(axis=1)
 
+        # 置信度过滤先于 NMS：先压掉低分候选，O(n^2) 的 NMS 才有实际意义
         mask = confidences >= self.settings.conf_threshold
         # 通道序号 -> 当前类别体系 id（未知通道丢弃，不进入 NMS）
         if len(self._channel_lut):
@@ -418,6 +457,7 @@ class OnnxDetector(BaseDetector):
             [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], axis=1
         ).astype(np.float32)
 
+        # NMS 在缩放空间做即可：等比缩放不改变框间 IoU，还原只需做一次
         keep = multiclass_nms(boxes_xyxy, confidences, class_ids, self.settings.iou_threshold)
         # 坐标还原：去填充偏移 -> 除缩放系数 -> 裁剪到原图（设计文档 7.3）
         boxes_orig = restore_boxes(boxes_xyxy[keep], lb, image.size[0], image.size[1])
@@ -494,6 +534,7 @@ class MockDetector(BaseDetector):
     backend = "mock"
 
     def __init__(self, catalog: ClassCatalog, settings: Settings):
+        """无权重占位初始化：版本名回退 mock 专用值，设备/尺寸直接取配置。"""
         super().__init__(catalog, settings)
         self.model_version = settings.model_version or "suitcase-parts-mock-v0"
         self._device = "mock"
@@ -501,10 +542,15 @@ class MockDetector(BaseDetector):
         logger.warning("使用 mock 后端（未找到模型文件或显式指定 mock），检测结果不可用于业务")
 
     def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
+        """以 64x64 缩略图哈希播种伪随机数，生成几何自洽的固定布局假检测。
+
+        同图同结果、跨进程可复现，供接口联调与测试；耗时为模拟值，
+        不代表真实推理性能。
+        """
         t0 = time.perf_counter()
         w, h = image.size
         thumb = image.resize((64, 64))
-        seed = int(sha256(thumb.tobytes()).hexdigest()[:16], 16)
+        seed = int(sha256(thumb.tobytes()).hexdigest()[:16], 16)  # 哈希播种：同图同随机序列
         rng = random.Random(seed)
 
         def jitter(center: float, span: float) -> float:
@@ -532,9 +578,9 @@ class MockDetector(BaseDetector):
         detections.append(box(cx - 0.025, 0.02, cx + 0.025, body_y1 + 0.12, "telescopic_handle"))
         detections.append(box(cx - 0.07, body_y1 - 0.02, cx + 0.07, body_y1 + 0.04, "fixed_handle"))
 
-        n_wheels = 2 + rng.randrange(3)
+        n_wheels = 2 + rng.randrange(3)  # 轮数 2~4，覆盖常见行李箱配置
         for i in range(n_wheels):
-            fx = 0.25 + (0.5 / max(n_wheels - 1, 1)) * i if n_wheels > 1 else 0.5
+            fx = 0.25 + (0.5 / max(n_wheels - 1, 1)) * i if n_wheels > 1 else 0.5  # 轮子沿箱底均匀分布，n=1 时居中
             fx = jitter(fx, 0.02)
             r = rng.uniform(0.028, 0.042)
             detections.append(
@@ -602,21 +648,26 @@ class TwoStageDetector(BaseDetector):
     backend = "two-stage"
 
     def __init__(self, inner: BaseDetector, catalog: ClassCatalog, settings: Settings):
+        """包装任意后端为两阶段：透传内层元数据，按 stage 把类别拆成两个集合。"""
         super().__init__(catalog, settings)
         self.inner = inner
         self.model_version = inner.model_version
         self.backend = f"two-stage({inner.backend})"
         self._device = inner.device_name
         self._imgsz = inner.imgsz
-        self._stage1_ids = frozenset(c.id for c in catalog.classes if c.stage == 1)
-        self._stage2_ids = frozenset(c.id for c in catalog.classes if c.stage == 2)
-        self._body_id = catalog.by_name("suitcase_body").id
+        self._stage1_ids = frozenset(c.id for c in catalog.classes if c.stage == 1)  # 大目标：仅一阶段全图输出保留
+        self._stage2_ids = frozenset(c.id for c in catalog.classes if c.stage == 2)  # 小目标：仅二阶段裁剪输出保留
+        self._body_id = catalog.by_name("suitcase_body").id  # 裁剪源只有箱体：行李框/背包不带小目标部件
         logger.info(
             "TwoStageDetector 已启用（内层=%s，外扩比例=%.2f）",
             inner.backend, settings.crop_pad_ratio,
         )
 
     def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
+        """两阶段流水线：全图取大目标 -> 按 body 框外扩裁剪取小目标 -> 合并去重。
+
+        返回（两阶段合并后的检测列表, 各次推理纯耗时之和）。
+        """
         total_ms = 0.0
 
         # 阶段一：全图推理，仅保留大目标（stage 1）
@@ -626,7 +677,7 @@ class TwoStageDetector(BaseDetector):
 
         # 阶段二：按主体框外扩裁剪，仅保留小目标（stage 2），坐标逆映射回原图
         w, h = image.size
-        pad = self.settings.crop_pad_ratio
+        pad = self.settings.crop_pad_ratio  # 外扩比例（设计口径 10%~20%）：给贴边小目标留上下文
         stage2: list[RawDetection] = []
         for body in (d for d in stage1_raw if d.class_id == self._body_id):
             x1, y1, x2, y2 = body.bbox
@@ -643,6 +694,7 @@ class TwoStageDetector(BaseDetector):
             for d in crop_dets:
                 if d.class_id not in self._stage2_ids:
                     continue
+                # 逆映射只需平移：crop 是 1:1 像素拷贝，没有缩放
                 bx1, by1, bx2, by2 = d.bbox
                 stage2.append(
                     RawDetection(
@@ -662,6 +714,12 @@ class TwoStageDetector(BaseDetector):
 # ---------------------------------------------------------------------------
 
 def create_detector(settings: Settings, catalog: ClassCatalog) -> BaseDetector:
+    """按 backend 配置发现权重并构造检测器（必要时包两阶段），服务启动期调用。
+
+    backend=auto：显式权重 > models/ 自动发现（优先 ONNX）> 回退 mock；
+    backend=ultralytics/onnx：权重缺失或后缀不匹配时抛 FileNotFoundError/
+    ValueError（附可操作提示），不静默回退。
+    """
     backend = settings.backend
     weights: Path | None = None
     if backend in ("auto", "ultralytics", "onnx"):
@@ -686,7 +744,7 @@ def create_detector(settings: Settings, catalog: ClassCatalog) -> BaseDetector:
         )
         raise FileNotFoundError(f"backend={backend} 未找到可用权重：{hint}")
 
-    suffix = weights.suffix.lower()
+    suffix = weights.suffix.lower()  # auto 按实际后缀选后端：目录里 .pt/.onnx 谁最新用谁
     if backend == "onnx" or (backend == "auto" and suffix == ".onnx"):
         if suffix != ".onnx":
             raise ValueError(
@@ -749,6 +807,7 @@ def run_inference(
             ),
         )
 
+    # 输出按置信度降序：调用方/前端拿到即有序，无需再排
     items = sorted(detections, key=lambda d: -d.confidence)
     det_dicts = [
         {
@@ -817,4 +876,5 @@ def run_inference(
 
 
 def ok(data) -> dict:
+    """统一成功响应外壳：业务 code=0，data 原样透传。"""
     return {"code": 0, "message": "success", "data": data}

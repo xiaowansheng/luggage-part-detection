@@ -22,6 +22,7 @@ DEFAULT_MAX_IMAGE_PIXELS = 80_000_000
 
 
 def sniff_format(data: bytes) -> str | None:
+    """按文件头魔数识别格式（不信任扩展名）；仅认 JPEG / PNG，其余返回 None。"""
     if data[:3] == _JPEG_MAGIC:
         return "JPEG"
     if data[:8] == _PNG_MAGIC:
@@ -30,20 +31,24 @@ def sniff_format(data: bytes) -> str | None:
 
 
 def new_request_id() -> str:
+    """生成请求级唯一 ID（req-<12 位 hex>），用于日志串联与响应回显。"""
     return f"req-{secrets.token_hex(6)}"
 
 
 def new_image_id() -> str:
+    """生成图片级唯一 ID（img-<6 位 hex>），随检测结果返回便于追踪。"""
     return f"img-{secrets.token_hex(3)}"
 
 
 @dataclass
 class LoadedImage:
+    """校验解码后的图片及其派生信息，作为推理流水线的图像载体。"""
+
     image: Image.Image  # RGB，已按 EXIF 方向旋转、剥离 EXIF
-    width: int
-    height: int
+    width: int  # 处理后（可能已压缩）图宽，px
+    height: int  # 处理后（可能已压缩）图高，px
     resized: bool  # 是否因超出长边上限被压缩
-    warnings: list[str]
+    warnings: list[str]  # 非致命提示（低分辨率等），随 API 响应回传
 
 
 def validate_and_load(
@@ -87,7 +92,7 @@ def validate_and_load(
                     f"{header_w * header_h / 1e6:.0f} MP 超过上限 {cap / 1e6:.0f} MP，"
                     "为防解码内存风险已拒绝（可用 SUITCASE_MAX_IMAGE_PIXELS 调整）"
                 )
-            img.load()
+            img.load()  # 显式解码像素；超尺寸风险已在上面按文件头拦截
             # 按 EXIF 方向自动旋转
             image = ImageOps.exif_transpose(img)
     except errors.ApiError:
@@ -130,13 +135,15 @@ def validate_and_load(
 
 @dataclass
 class LetterboxResult:
+    """letterbox 结果：模型输入张量 + 坐标还原（restore_boxes）所需几何参数。"""
+
     image: np.ndarray  # uint8, HWC, RGB，尺寸 (target, target, 3)
     scale: float  # 原图 -> 缩放后（未含填充）
     pad_x: float  # letterbox 左侧填充像素（整数，与实际粘贴位置一致）
     pad_y: float  # letterbox 顶部填充像素（整数，与实际粘贴位置一致）
-    new_w: int
-    new_h: int
-    target: int
+    new_w: int  # 缩放后未填充的图宽，px
+    new_h: int  # 缩放后未填充的图高，px
+    target: int  # letterbox 目标边长（正方形输入），px
 
 
 def letterbox(image: Image.Image, target: int, fill: int = 114) -> LetterboxResult:
