@@ -56,11 +56,13 @@ def make_batch_images(root, n_good: int = 2, with_bad: bool = True) -> list[str]
 
 @pytest.fixture
 def sample_jpeg() -> bytes:
+    """函数级：默认尺寸（640x480）的简笔行李箱 JPEG 字节，作上传接口用例的请求文件。"""
     return make_suitcase_image()
 
 
 @pytest.fixture
 def sample_png() -> bytes:
+    """函数级：同一张简笔图的 PNG 编码，验证非 JPEG 格式也能走通接口。"""
     return make_suitcase_image(fmt="PNG")
 
 
@@ -78,6 +80,7 @@ def build_client(monkeypatch, **env):
 
 @pytest.fixture
 def client():
+    """函数级 TestClient：mock 后端默认环境，进入时创建 app、退出时释放资源。"""
     from fastapi.testclient import TestClient
 
     from app.main import create_app

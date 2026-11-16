@@ -25,22 +25,31 @@ from tests.conftest import make_suitcase_image
 
 @pytest.fixture(scope="module")
 def catalog():
+    """权威类别表（configs/classes.yaml）：模块级加载一次，供各用例做 id↔名称映射与断言。"""
     return load_class_catalog("configs/classes.yaml")
 
 
 @pytest.fixture(scope="module")
 def settings():
+    """模块级 Settings：mock 后端的公共配置，避免各用例重复构造。"""
     # associate 显式关闭：断言 suitcase_id 占位语义，隔离本地 .env
     return Settings(backend="mock", associate=False)
 
 
 @pytest.fixture(scope="module")
 def mock_detector(catalog, settings):
+    """模块级共享的 MockDetector：无模型文件依赖且输出确定，用例间复用同一实例。"""
     return MockDetector(catalog, settings)
 
 
 class TestMockDetector:
+    """Mock 后端行为面：同图确定性、输出合法性与核心部件覆盖。"""
+
     def test_deterministic(self, mock_detector):
+        """同一张图连续检测两次：(class_id, confidence, bbox) 逐项一致；耗时必须为正。
+
+        mock 以缩略图哈希播种伪随机序列，确定性是接口联调与快照比对的前提。
+        """
         img = Image.open(__import__("io").BytesIO(make_suitcase_image()))
         d1, ms1 = mock_detector.detect(img)
         d2, ms2 = mock_detector.detect(img)
@@ -50,6 +59,10 @@ class TestMockDetector:
         assert ms1 > 0
 
     def test_output_validity(self, mock_detector, catalog):
+        """320x240 输入的输出合法性：至少 3 个部件（箱体+拉杆+轮子），且逐项校验
+        class_id 在类别表范围内、置信度 (0,1]、bbox 在图内并满足 x1<x2 / y1<y2——
+        对应真实场景「任意尺寸输入不得产生越界或倒置框」。
+        """
         img = Image.open(__import__("io").BytesIO(make_suitcase_image(320, 240)))
         w, h = img.size
         detections, _ = mock_detector.detect(img)
@@ -63,6 +76,9 @@ class TestMockDetector:
             assert 0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h
 
     def test_contains_core_classes(self, mock_detector):
+        """mock 固定布局必含三个核心部件类别：suitcase_body、suitcase_wheel、
+        telescopic_handle——对应「一张行李箱照片至少应认出箱体、拉杆与轮子」的真实场景。
+        """
         img = Image.open(__import__("io").BytesIO(make_suitcase_image()))
         detections, _ = mock_detector.detect(img)
         names = {mock_detector.catalog.names[d.class_id] for d in detections}
@@ -72,18 +88,27 @@ class TestMockDetector:
 
 
 class TestNms:
+    """nms_numpy / multiclass_nms 纯函数：重叠抑制、离散保留、跨类别隔离与空输入边界。"""
+
     def test_suppress_overlapping(self):
+        """按置信度降序贪心抑制：box1 与最高分 box0 的 IoU=81/119≈0.68（>0.5）被抑制，
+        离散的 box2 保留（keep=[0,2]），验证 NMS 的基本抑制行为。
+        """
         boxes = np.array([[0, 0, 10, 10], [1, 1, 11, 11], [50, 50, 60, 60]], dtype=np.float32)
         scores = np.array([0.9, 0.8, 0.7], dtype=np.float32)
         keep = nms_numpy(boxes, scores, 0.5)
         assert keep == [0, 2]
 
     def test_keep_all_disjoint(self):
+        """两个互不重叠的框（IoU=0）全部保留，keep 顺序即置信度降序。"""
         boxes = np.array([[0, 0, 10, 10], [20, 20, 30, 30]], dtype=np.float32)
         scores = np.array([0.9, 0.8], dtype=np.float32)
         assert nms_numpy(boxes, scores, 0.5) == [0, 1]
 
     def test_multiclass_keeps_cross_class_overlap(self):
+        """与 test_suppress_overlapping 同样的高重叠框，但类别不同（参数 classes=0/1）：
+        多类 NMS 按类别隔离执行，跨类别重叠不互相抑制，两者都保留。
+        """
         boxes = np.array([[0, 0, 10, 10], [1, 1, 11, 11]], dtype=np.float32)
         scores = np.array([0.9, 0.8], dtype=np.float32)
         classes = np.array([0, 1])
@@ -91,12 +116,14 @@ class TestNms:
         assert sorted(keep) == [0, 1]
 
     def test_multiclass_suppress_same_class(self):
+        """同样的高重叠框但同类（参数 classes=3/3）：类内 NMS 正常生效，只保留最高分的 box0。"""
         boxes = np.array([[0, 0, 10, 10], [1, 1, 11, 11]], dtype=np.float32)
         scores = np.array([0.9, 0.8], dtype=np.float32)
         classes = np.array([3, 3])
         assert multiclass_nms(boxes, scores, classes, 0.5) == [0]
 
     def test_empty(self):
+        """全空输入（0 框）直接返回空列表：NMS 不应触发除零或索引错误。"""
         assert multiclass_nms(np.zeros((0, 4)), np.zeros((0,)), np.zeros((0,)), 0.5) == []
 
 
@@ -104,6 +131,12 @@ class TestOnnxPostprocess:
     """用手工构造的假 ONNX 模型验证 OnnxDetector 的完整后处理链路。"""
 
     def _make_fake_onnx(self, tmp_path, nc: int = 3):
+        """构造只含 Constant 节点的假 YOLO 锚点头模型，不依赖真实权重。
+
+        输出张量 (1, 4+nc, 3)：通道 0~3 为 cx,cy,w,h（letterbox 64 空间像素），
+        通道 4~6 为类别分数；输入声明 [1,3,64,64]，imgsz 由此解析为 64。
+        box0=cls0/.9，box1=与 box0 高重叠的 cls0/.85，box2=cls1/.6（独立位置）。
+        """
         import onnx
         from onnx import TensorProto, helper
 
@@ -137,6 +170,13 @@ class TestOnnxPostprocess:
         return path
 
     def test_detect_end_to_end(self, tmp_path, catalog):
+        """锚点头（one-to-many）端到端：假模型输出 (1, 4+3, 3)（通道=cx,cy,w,h + 3 类分数），
+        经 128x96→64 letterbox、置信度过滤、多类 NMS、坐标还原后应剩 2 个检测。
+
+        验证点：imgsz/head_layout 取自模型事实（锚点头仍走 NMS 链路）；同类高重叠的
+        box1 被抑制；box0 的 letterbox 空间角点 (27,27)-(37,37) 按 pad_y=8、scale=0.5
+        还原为原图 (54,38)-(74,58)；box2（cls1）按类别名可索引。
+        """
         from app.services.detector import OnnxDetector
 
         weights = self._make_fake_onnx(tmp_path)
@@ -284,7 +324,13 @@ class TestOnnxPostprocess:
 
 
 class TestRunInference:
+    """run_inference 流水线结构契约：响应字段与耗时口径、置信度排序、ID 透传与可视化输出。"""
+
     def test_structure(self, mock_detector):
+        """输出字典结构与口径：req-/img- 前缀 ID、图片宽高回显、mock 版本名、
+        total_time_ms ≥ inference_time_ms、检测按置信度降序、未请求可视化时为 null；
+        单条检测字段集合固定，associate=False 时 suitcase_id 占位 0（未启用归属关联）。
+        """
         data = run_inference(mock_detector, make_suitcase_image(320, 240))
         assert data["request_id"].startswith("req-")
         assert data["image_id"].startswith("img-")
@@ -303,6 +349,9 @@ class TestRunInference:
         assert len(det["bbox"]) == 4
 
     def test_request_id_passthrough_and_visualize(self, mock_detector):
+        """显式 request_id 原样透传（不重新生成）；visualize=True 时返回 base64 PNG
+        叠加图（以 PNG 魔数校验确实编码了一张图）。
+        """
         import base64
 
         data = run_inference(
@@ -320,7 +369,7 @@ class TestRunInference:
         import base64
 
         settings = Settings(backend="mock", associate=False)
-        detector = _FakeDetector(catalog, settings, lambda image: [])
+        detector = _FakeDetector(catalog, settings, lambda image: [])  # 注入恒空检出的假内层
         data = run_inference(detector, make_suitcase_image(320, 240), visualize=True)
         assert data["detections"] == []
         raw = base64.b64decode(data["visualization_base64"])
@@ -331,6 +380,10 @@ class TestMetaClassNames:
     """meta.json 类别表解析：正式列表格式 + 手工字典/字符串列表兼容。"""
 
     def test_formats(self):
+        """_meta_class_names 兼容三种 meta 类别表写法：正式的 [{"id", "name"}] 列表、
+        手工写的 {"0": name} 字典（按数字键升序还原顺序）、纯字符串列表；
+        输出统一为名称列表——meta 格式小偏差不应让加载方崩溃。
+        """
         from app.services.detector import _meta_class_names
 
         assert _meta_class_names([{"id": 0, "name": "a"}, {"id": 1, "name": "b"}]) == [
@@ -345,6 +398,9 @@ class TestDiscoverModelFile:
     """权重发现顺序：auto/onnx 优先 ONNX，ultralytics 只认 .pt。"""
 
     def _make_weights(self, root, version: str, files: dict[str, bytes], age: float = 0.0):
+        """在 root/<版本>/weights/ 下写出指定权重文件；age>0 时把 mtime 前移，
+        模拟更旧的版本目录（发现逻辑跨版本按 mtime 取最新）。
+        """
         import os
         import time
 
@@ -359,12 +415,14 @@ class TestDiscoverModelFile:
         return w
 
     def test_default_prefers_onnx(self, tmp_path):
+        """同版本目录同时存在 best.pt 与 model.onnx：默认（auto/onnx 后端）优先 ONNX。"""
         from app.services.detector import discover_model_file
 
         self._make_weights(tmp_path, "v1", {"best.pt": b"p", "model.onnx": b"o"})
         assert discover_model_file(tmp_path).name == "model.onnx"
 
     def test_prefer_pt_returns_best_pt(self, tmp_path):
+        """prefer_onnx=False（ultralytics 后端）时返回 best.pt，而非同目录的 model.onnx。"""
         from app.services.detector import discover_model_file
 
         w = self._make_weights(tmp_path, "v1", {"best.pt": b"p", "model.onnx": b"o"})
@@ -379,6 +437,7 @@ class TestDiscoverModelFile:
         assert discover_model_file(tmp_path, prefer_onnx=False) == w2 / "best.pt"
 
     def test_no_candidates_returns_none(self, tmp_path):
+        """目录内没有任何 <版本>/weights/ 候选时返回 None，由调用方决定回退或报错。"""
         from app.services.detector import discover_model_file
 
         assert discover_model_file(tmp_path, prefer_onnx=False) is None
@@ -388,6 +447,9 @@ class TestCreateDetectorErrors:
     """后端与权重后缀不匹配时给出可操作的错误，而不是裸异常/晦涩报错。"""
 
     def test_onnx_backend_with_pt_file(self, tmp_path, catalog):
+        """backend=onnx 却指定 .pt 权重：抛 ValueError 且错误信息含 export_model 提示——
+        后端/权重后缀不匹配必须给出可操作的修复建议，而非加载阶段的晦涩报错。
+        """
         pt = tmp_path / "best.pt"
         pt.write_bytes(b"stub")
         settings = Settings(backend="onnx", model_path=str(pt))
@@ -396,6 +458,9 @@ class TestCreateDetectorErrors:
         assert "export_model" in str(ei.value)
 
     def test_ultralytics_backend_with_onnx_file(self, tmp_path, catalog):
+        """backend=ultralytics 却指定 .onnx 权重：抛 ValueError 且提示改用 backend=onnx——
+        反方向的不匹配同样要求错误信息可操作。
+        """
         onnx = tmp_path / "model.onnx"
         onnx.write_bytes(b"stub")
         settings = Settings(backend="ultralytics", model_path=str(onnx))
@@ -414,6 +479,7 @@ class _FakeDetector(BaseDetector):
         self._func = func  # image -> list[(class_name, conf, bbox)]
 
     def detect(self, image: Image.Image):
+        """按预置函数生成 RawDetection：class_name 经类别表转 id；耗时取 max(实测, 0.1) 毫秒。"""
         import time as _time
 
         t0 = _time.perf_counter()
@@ -429,7 +495,12 @@ class _FakeDetector(BaseDetector):
 
 
 class TestSameClassNms:
+    """same_class_nms：只对同类高重叠框去重、异类重叠保留——两阶段跨裁剪合并的基础。"""
+
     def test_suppress_same_class_only(self):
+        """三个框中两个同类高重叠、一个异类同样重叠：仅同类对被抑制、异类保留
+        （类内去重语义，防止跨裁剪合并时误删不同部件）。
+        """
         dets = [
             RawDetection(3, 0.9, (0, 0, 100, 20)),
             RawDetection(3, 0.8, (2, 0, 102, 20)),   # 同类高重叠 -> 抑制
@@ -439,6 +510,7 @@ class TestSameClassNms:
         assert sorted(d.class_id for d in kept) == [1, 3]
 
     def test_keep_disjoint(self):
+        """同类但空间不重叠的两个框都保留（IoU=0 不触发抑制）。"""
         dets = [
             RawDetection(3, 0.9, (0, 0, 10, 10)),
             RawDetection(3, 0.8, (50, 50, 60, 60)),
@@ -450,6 +522,11 @@ class TestTwoStageDetector:
     """两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦 + 坐标逆映射 + 跨裁剪去重）。"""
 
     def _two_stage(self, catalog, func, **kw):
+        """构造「假内层检测器 + TwoStageDetector 包装」组合。
+
+        func(image) 按图片尺寸返回 (class_name, conf, bbox) 列表——用图片尺寸区分
+        一阶段全图与二阶段裁剪图，从而分别控制两个阶段的检出行为。
+        """
         settings = Settings(backend="mock", iou_threshold=0.5, **kw)
         inner = _FakeDetector(catalog, settings, func)
         return TwoStageDetector(inner, catalog, settings), inner
@@ -519,6 +596,9 @@ class TestTwoStageDetector:
         assert wheels[0].bbox == pytest.approx(target)
 
     def test_no_body_no_stage2(self, catalog):
+        """一阶段没有 suitcase_body 时不进入二阶段（不做任何裁剪推理）；
+        wheel 属 stage 2 被一阶段过滤，最终输出为空列表。
+        """
         def func(image):
             return [("suitcase_wheel", 0.9, (10, 10, 30, 30))] if image.size == (640, 480) else []
 
@@ -527,6 +607,9 @@ class TestTwoStageDetector:
         assert dets == []  # 无主体框 -> 不进入二阶段；wheel 又被一阶段过滤
 
     def test_create_detector_wraps_mock(self, catalog, monkeypatch):
+        """经环境变量 SUITCASE_BACKEND/SUITCASE_TWO_STAGE 驱动 create_detector 的真实装配路径：
+        mock 内层被包装为 TwoStageDetector，backend 标识变为 two-stage(mock)，版本名透传内层。
+        """
         monkeypatch.setenv("SUITCASE_BACKEND", "mock")
         monkeypatch.setenv("SUITCASE_TWO_STAGE", "true")
         settings = Settings()

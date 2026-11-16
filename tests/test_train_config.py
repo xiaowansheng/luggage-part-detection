@@ -8,6 +8,8 @@ from scripts.train import collect_train_kwargs, resolve_base_weights, resolve_lo
 
 
 class TestResolveBaseWeights:
+    """预训练权重与 variant 的一致性解析：自动推导、显式路径保留 variant、不一致即退出。"""
+
     def test_variant_derives_weights(self):
         """base_weights 留空时由 variant 推导为 <variant>.pt。"""
         assert resolve_base_weights({}, {"variant": "yolo26s"}) == ("yolo26s.pt", "yolo26s")
@@ -169,6 +171,7 @@ class TestRepoConfigs:
     }
 
     def test_all_train_configs_valid(self, monkeypatch):
+        """遍历 configs/*.yaml 训练配置逐个过键名校验，防止改配置时写出 ultralytics 不认识的参数。"""
         from pathlib import Path
 
         import yaml

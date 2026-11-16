@@ -23,6 +23,7 @@ from scripts import train as train_module
 
 
 def _make_version(root, name: str, files: dict[str, bytes], age_seconds: float = 0.0):
+    """在 root 下造一个 models/<name>/weights/ 版本目录；age_seconds>0 时把文件 mtime 调旧。"""
     weights_dir = root / "models" / name / "weights"
     weights_dir.mkdir(parents=True, exist_ok=True)
     for fname, content in files.items():
@@ -35,6 +36,8 @@ def _make_version(root, name: str, files: dict[str, bytes], age_seconds: float =
 
 
 class TestFindWeights:
+    """默认权重发现：best.pt 恒优先于 ONNX（防导出劫持）、多版本取 mtime 最新、无产物返回 None。"""
+
     def test_pt_wins_over_newer_onnx(self, tmp_path, monkeypatch):
         """导出后 ONNX 必然更新，但默认权重发现必须优先 best.pt（防劫持）。"""
         monkeypatch.setattr(common, "ROOT", tmp_path)
@@ -46,11 +49,13 @@ class TestFindWeights:
         assert common.find_weights() == w / "best.pt"
 
     def test_falls_back_to_onnx_only_without_pt(self, tmp_path, monkeypatch):
+        """完全没有任何 .pt 时回退 model.onnx：只有导出产物的环境也能找到默认权重。"""
         monkeypatch.setattr(common, "ROOT", tmp_path)
         w = _make_version(tmp_path, "v1", {"model.onnx": b"onnx"})
         assert common.find_weights() == w / "model.onnx"
 
     def test_newest_version_wins(self, tmp_path, monkeypatch):
+        """v1/v2 两个版本并存时返回 mtime 最新的权重；旧版本目录仅参与排序、不被清理。"""
         monkeypatch.setattr(common, "ROOT", tmp_path)
         w_old = _make_version(tmp_path, "v1", {"best.pt": b"old"}, age_seconds=5000)
         w_new = _make_version(tmp_path, "v2", {"best.pt": b"new"}, age_seconds=0.0)
@@ -58,6 +63,7 @@ class TestFindWeights:
         assert w_old.exists()  # 未被删除，仅排序
 
     def test_returns_none_when_empty(self, tmp_path, monkeypatch):
+        """models/ 存在但没有任何版本产物时返回 None，由调用方报「未找到权重」。"""
         monkeypatch.setattr(common, "ROOT", tmp_path)
         (tmp_path / "models").mkdir()
         assert common.find_weights() is None
@@ -69,18 +75,26 @@ class TestFindWeights:
 
 
 class TestBatchKey:
+    """批次分组键提取：_ / - 两种分隔符与无前缀回退。"""
+
     def test_underscore_prefix(self):
+        """batch01_img0001 按 <批次>_<序号> 约定切出批次 batch01。"""
         assert common._batch_key("batch01_img0001") == "batch01"
 
     def test_dash_prefix(self):
+        """cam2-0007 按连字符切出批次 cam2：相机/工位前缀同样识别为组。"""
         assert common._batch_key("cam2-0007") == "cam2"
 
     def test_no_prefix(self):
+        """无分隔符的文件名整名自成一组，不会误切。"""
         assert common._batch_key("plainname") == "plainname"
 
 
 class TestSplitDataset:
+    """批次分组划分 train/val/test：同批次不拆散、已划分后新增图片告警、无批次前缀拒绝随机划分。"""
+
     def _setup_flat(self, tmp_path, batches: dict[str, int]):
+        """按 {批次前缀: 张数} 生成扁平 images/*.jpg 与同名 YOLO TXT 标注，返回 images 目录。"""
         images = tmp_path / "datasets" / "images"
         labels = tmp_path / "datasets" / "labels"
         images.mkdir(parents=True, exist_ok=True)
@@ -149,7 +163,10 @@ class TestSplitDataset:
 
 
 class TestClearStaleArtifacts:
+    """重训前清理上一轮导出产物：旧 ONNX、评估报告与 meta 的 onnx 记录被清，best.pt 保留。"""
+
     def test_removes_old_onnx_meta_record_and_reports(self, tmp_path):
+        """清理范围逐一核对：标准名 model.onnx 与兼容名 best.onnx 都删、权重保留、eval 报告删除、meta.json 只剔 onnx 键。"""
         out = tmp_path / "models" / "v1"
         weights = out / "weights"
         weights.mkdir(parents=True)
@@ -175,6 +192,7 @@ class TestClearStaleArtifacts:
         assert meta["version"] == "v1" and meta["imgsz"] == 1280  # 其余记录保留
 
     def test_noop_on_fresh_dir(self, tmp_path, capsys):
+        """全新目录无产物可清，不应打印任何「清理」日志。"""
         out = tmp_path / "models" / "fresh"
         out.mkdir(parents=True)
         train_module._clear_stale_artifacts(out)
@@ -198,6 +216,7 @@ class TestClearStaleArtifacts:
                 raise OSError("file in use")
             return original_unlink(self, *args, **kwargs)
 
+        # 劫持点：全局替换 Path.unlink，仅对目标 ONNX 抛 OSError，其余文件删除不受影响
         monkeypatch.setattr(pathlib.Path, "unlink", locked_unlink)
         train_module._clear_stale_artifacts(out)
         assert "无法删除" in capsys.readouterr().out
@@ -210,7 +229,10 @@ class TestClearStaleArtifacts:
 
 
 class TestValidateClassNames:
+    """评估前类别口径校验：权重类别名与 classes.yaml 必须一致，拦住类别体系演进（V1.5/V1.6）后的错位评估。"""
+
     def test_match_passes(self):
+        """口径完全一致时静默通过：不退出、不打印。"""
         evaluate_module.validate_class_names(
             {0: "suitcase_body", 1: "telescopic_handle"},
             {0: "suitcase_body", 1: "telescopic_handle"},
@@ -218,6 +240,7 @@ class TestValidateClassNames:
         )
 
     def test_mismatch_exits(self):
+        """类别数相同但名字错位（wheel vs suitcase_wheel）-> SystemExit 提示「不一致」。"""
         with pytest.raises(SystemExit) as exc:
             evaluate_module.validate_class_names(
                 {0: "suitcase_body", 1: "wheel"},
@@ -227,12 +250,14 @@ class TestValidateClassNames:
         assert "不一致" in str(exc.value)
 
     def test_count_mismatch_exits(self):
+        """类别数不同（2 vs 3）-> SystemExit：输出通道对不上号。"""
         with pytest.raises(SystemExit):
             evaluate_module.validate_class_names(
                 {0: "a", 1: "b"}, {0: "a", 1: "b", 2: "c"}, "best.pt"
             )
 
     def test_empty_names_warns_only(self, capsys):
+        """权重未携带类别名（旧 ONNX 常见）只警告「无法校验」并放行，不阻断评估。"""
         evaluate_module.validate_class_names({}, {0: "a"}, "model.onnx")
         assert "无法校验" in capsys.readouterr().out
 
@@ -243,13 +268,17 @@ class TestValidateClassNames:
 
 
 class TestMatchBoxes:
+    """导出数值比对的框匹配逻辑：同类别且 IoU 达标才算对上，剩余候选即导出前后不一致的检测。"""
+
     def test_matched_when_same_class_and_iou(self):
+        """同类别、同位置（IoU >= 0.85）的候选被参考框吸收 -> 返回空列表，即导出一致。"""
         from scripts.export_model import _match_boxes
 
         ref = [(0, 0.9, (0, 0, 10, 10))]
         assert _match_boxes(ref, [(0, 0.88, (0, 0, 10, 10))], 0.85) == []
 
     def test_unmatched_when_displaced(self):
+        """类别相同但框位完全错开（IoU=0）-> 候选计为不一致框，即导出后位置漂移。"""
         from scripts.export_model import _match_boxes
 
         ref = [(0, 0.9, (0, 0, 10, 10))]
@@ -257,6 +286,7 @@ class TestMatchBoxes:
         assert _match_boxes(ref, cand, 0.85) == cand
 
     def test_unmatched_when_class_differs(self):
+        """同位置但类别不同 -> 不算匹配：防类别通道错位被误判为一致。"""
         from scripts.export_model import _match_boxes
 
         ref = [(0, 0.9, (0, 0, 10, 10))]
@@ -264,6 +294,7 @@ class TestMatchBoxes:
         assert _match_boxes(ref, cand, 0.85) == cand
 
     def test_empty_candidates(self):
+        """候选为空（两侧都无检出）-> 无不一致。"""
         from scripts.export_model import _match_boxes
 
         assert _match_boxes([(0, 0.9, (0, 0, 10, 10))], [], 0.85) == []

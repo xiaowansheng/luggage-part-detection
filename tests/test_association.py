@@ -15,20 +15,26 @@ from app.utils.classes import load_class_catalog
 
 @pytest.fixture(scope="module")
 def catalog():
+    """模块级加载真实类别表（configs/classes.yaml），用例按业务名解析 class id。"""
     return load_class_catalog("configs/classes.yaml")
 
 
 def _det(class_id, conf, bbox, suitcase_id=0):
+    """快捷构造 RawDetection；suitcase_id 默认 0（关联前的初值）。"""
     return RawDetection(class_id=class_id, confidence=conf, bbox=bbox, suitcase_id=suitcase_id)
 
 
 class TestGeometryHelpers:
+    """关联规则的几何原语：IoU、点包含、点到框距离。"""
+
     def test_box_iou(self):
+        """完全重合=1、不相交=0、半错位重叠=5/15 三种基准值。"""
         assert box_iou((0, 0, 10, 10), (0, 0, 10, 10)) == pytest.approx(1.0)
         assert box_iou((0, 0, 10, 10), (20, 20, 30, 30)) == 0.0
         assert box_iou((0, 0, 10, 10), (5, 0, 15, 10)) == pytest.approx(5 / 15)
 
     def test_point_helpers(self):
+        """点包含内外判定、框内点距离为 0、框外点距离为到最近边的欧氏距离。"""
         assert point_inside(5, 5, (0, 0, 10, 10))
         assert not point_inside(15, 5, (0, 0, 10, 10))
         assert point_box_distance(5, 5, (0, 0, 10, 10)) == 0.0
@@ -36,7 +42,10 @@ class TestGeometryHelpers:
 
 
 class TestAssociationRules:
+    """V1.2 4.5 关联规则各裁决分支：主体过滤、唯一包含、交集 IoU/平局、离散兜底与编号稳定性。"""
+
     def test_rule1_no_qualified_body(self, catalog):
+        """主体置信 0.3 低于 0.5 门槛 -> 无合格主体：部件与未达标主体全部 -1，不强行归属。"""
         body = _det(catalog.by_name("suitcase_body").id, 0.3, (0, 0, 100, 100))
         wheel = _det(catalog.by_name("suitcase_wheel").id, 0.9, (10, 10, 20, 20))
         assign_suitcase_ids([body, wheel], catalog.by_name("suitcase_body").id)
@@ -44,6 +53,7 @@ class TestAssociationRules:
         assert body.suitcase_id == -1  # 未达标主体归属未知
 
     def test_rule2_unique_containment_and_numbering(self, catalog):
+        """两箱各含一轮 -> 唯一包含各自归属；编号按左上角 x 从左到右，与检出顺序无关。"""
         body_id = catalog.by_name("suitcase_body").id
         wheel_id = catalog.by_name("suitcase_wheel").id
         # 两个箱体，右边的 x 更大但先出现：编号必须按 x 排序（规则 5）
@@ -56,6 +66,7 @@ class TestAssociationRules:
         assert wheel_in_l.suitcase_id == 1 and wheel_in_r.suitcase_id == 2
 
     def test_rule3_intersection_iou_then_tie(self, catalog):
+        """中心落在两箱交集：非平局取 IoU 更大者；对称平局不抛错、归属两箱之一（再按边缘距离/编号裁决）。"""
         body_id = catalog.by_name("suitcase_body").id
         wheel_id = catalog.by_name("suitcase_wheel").id
         # 两个重叠箱体，部件中心落在交集内，与左侧箱体重叠更大
@@ -74,6 +85,7 @@ class TestAssociationRules:
         assert part2.suitcase_id in (body_c.suitcase_id, body_d.suitcase_id)
 
     def test_rule4_outside_fallback(self, catalog):
+        """中心在箱体外但框相交（行李标签挂边缘）-> IoU 兑底归属；完全不相交 IoU=0 -> -1。"""
         body_id = catalog.by_name("suitcase_body").id
         tag_id = catalog.by_name("luggage_tag").id
         body = _det(body_id, 0.9, (0, 0, 100, 100))
@@ -115,6 +127,7 @@ class TestAssociationRules:
         assert backpack.suitcase_id == -1
 
     def test_default_off_keeps_zero(self):
+        """未启用关联时流水线不调用 assign，suitcase_id 保持 0：这里验证 RawDetection 的默认值。"""
         # 未启用关联时流水线不调用 assign，suitcase_id 保持 0 —— 由 run_inference 保证，
         # 这里验证 RawDetection 默认值
         d = RawDetection(class_id=0, confidence=0.9, bbox=(0, 0, 1, 1))

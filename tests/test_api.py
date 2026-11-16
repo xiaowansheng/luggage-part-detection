@@ -31,7 +31,9 @@ def _wait_done(client, job_id: str, timeout: float = 15.0) -> dict:
 
 
 class TestBasicEndpoints:
+    """基础端点冒烟：health、模型元信息与 Swagger 文档三个入口都可达。"""
     def test_health(self, client):
+        """健康检查冒烟：200、code=0、status=ok，backend=mock（测试环境由 conftest 默认设为 mock，不依赖真实权重）。"""
         r = client.get("/api/v1/health")
         assert r.status_code == 200
         body = r.json()
@@ -39,6 +41,7 @@ class TestBasicEndpoints:
         assert body["data"]["backend"] == "mock"
 
     def test_model_info(self, client):
+        """模型元信息：类别表 7 类的成员与顺序、first_batch 覆盖全集、两阶段职责分层（V1.3 4.4）。"""
         r = client.get("/api/v1/model/info")
         assert r.status_code == 200
         info = r.json()["data"]
@@ -61,11 +64,16 @@ class TestBasicEndpoints:
         assert stages["suitcase_wheel"] == 2 and stages["luggage_tag"] == 2
 
     def test_openapi_docs_available(self, client):
+        """Swagger 文档页可达：detect 接口的 requestBody 走 openapi_extra 描述，文档仍应正常渲染。"""
         assert client.get("/docs").status_code == 200
 
 
 class TestDetectSingle:
+    """单图 multipart 上传：正常识别与响应结构、request_id 透传、可视化，及 415/422/413/缺字段错误码与关联开关。"""
     def test_success(self, client, sample_jpeg):
+        """mock 后端识别 640x480 简笔画：code=0，宽高/耗时/模型版本/request_id 与响应头齐全；
+        检出框 bbox 全部在图内、confidence 落在 (0,1]——覆盖「读取→推理→输出校验」完整链路。
+        """
         r = client.post("/api/v1/detect", files=[_upload_tuple("a.jpg", sample_jpeg)])
         assert r.status_code == 200
         body = r.json()
@@ -85,6 +93,7 @@ class TestDetectSingle:
             assert 0 < det["confidence"] <= 1
 
     def test_request_id_passthrough(self, client, sample_jpeg):
+        """客户端自带 X-Request-ID 时原样透传：响应体 data.request_id 与响应头回显同一值（审计关联）。"""
         r = client.post(
             "/api/v1/detect",
             files=[_upload_tuple("a.jpg", sample_jpeg)],
@@ -95,6 +104,7 @@ class TestDetectSingle:
         assert r.headers["X-Request-ID"] == "req-my-trace-001"
 
     def test_visualize(self, client, sample_jpeg):
+        """visualize=true 时返回 visualization_base64，解码后以 PNG 魔数开头（服务端渲染的标注图）。"""
         r = client.post(
             "/api/v1/detect",
             files=[_upload_tuple("a.jpg", sample_jpeg)],
@@ -105,6 +115,7 @@ class TestDetectSingle:
         assert vis and base64.b64decode(vis)[:8] == b"\x89PNG\r\n\x1a\n"
 
     def test_png_also_accepted(self, client, sample_png):
+        """PNG 同样被接受：415 只拦 JPEG/PNG 之外的后缀/内容，不能只认 JPEG。"""
         r = client.post(
             "/api/v1/detect",
             files=[("file", ("a.png", sample_png, "image/png"))],
@@ -112,6 +123,7 @@ class TestDetectSingle:
         assert r.status_code == 200
 
     def test_415_unsupported_format(self, client):
+        """text/plain 内容上传 -> 415：外层错误结构 code/message/data 符合统一错误约定（app/errors.py）。"""
         r = client.post(
             "/api/v1/detect",
             files=[("file", ("note.txt", b"hello world", "text/plain"))],
@@ -121,6 +133,7 @@ class TestDetectSingle:
         assert body["code"] == 415 and body["data"] is None and body["message"]
 
     def test_422_corrupt_jpeg(self, client):
+        """JPEG 魔数开头但内容损坏 -> 422：内容解码失败独立成码，与 415 格式不支持区分。"""
         r = client.post(
             "/api/v1/detect",
             files=[("file", ("bad.jpg", b"\xff\xd8\xff\xe0 broken", "image/jpeg"))],
@@ -129,6 +142,7 @@ class TestDetectSingle:
         assert r.json()["code"] == 422
 
     def test_413_file_too_large(self, monkeypatch, sample_jpeg):
+        """上限压到 ~1 KB 后上传正常图 -> 413；build_client 按环境变量覆盖上限，隔离本地 .env 的真实配置。"""
         c, _ = build_client(monkeypatch, max_upload_mb=0.001)
         with c:
             r = c.post("/api/v1/detect", files=[_upload_tuple("big.jpg", sample_jpeg)])
@@ -136,11 +150,14 @@ class TestDetectSingle:
         assert r.json()["code"] == 413
 
     def test_400_empty_body(self, client):
+        """空 POST（无 file / image_base64）-> 422：缺字段的请求校验先于业务处理；400 留给「字段在但内容为空」。"""
         r = client.post("/api/v1/detect")
         assert r.status_code == 422  # 缺少必需的 file / image_base64 字段（请求校验）
         assert r.json()["code"] == 422
 
     def test_association_toggle(self, monkeypatch, sample_jpeg):
+        """associate 开关对照：关闭时部件 suitcase_id 全 0（第一版占位语义）；开启后 mock 箱体置信度 > 0.5，
+        拉杆/提手/轮子关联到 1 号箱体（设计文档 V1.2 4.5）——两种取值各建独立客户端，互不残留。"""
         # 关闭：suitcase_id 全部为 0（第一版占位语义）；显式设 false，隔离本地 .env
         c1, _ = build_client(monkeypatch, associate="false")
         with c1:
@@ -163,6 +180,7 @@ class TestDetectBase64:
     """V1.3 7.1：单图接口支持二进制文件流或 Base64 上传。"""
 
     def test_base64_upload(self, client, sample_jpeg):
+        """JSON Base64 上传与 multipart 等效：尺寸/检出/耗时正常（V1.3 7.1 的第二种传输方式）。"""
         r = client.post(
             "/api/v1/detect",
             json={"image_base64": base64.b64encode(sample_jpeg).decode("ascii"),
@@ -174,17 +192,20 @@ class TestDetectBase64:
         assert data["inference_time_ms"] > 0
 
     def test_base64_invalid(self, client):
+        """image_base64 不是合法 base64 -> 422：编码层失败单独成码，不会以 500 形式漏出。"""
         r = client.post("/api/v1/detect", json={"image_base64": "!!not-base64!!"})
         assert r.status_code == 422
         assert r.json()["code"] == 422
 
     def test_base64_of_corrupt_image(self, client):
+        """base64 合法但解码出坏图 -> 422：与编码非法区分——出错位置不同（图片解码层 vs base64 解码层）。"""
         payload = base64.b64encode(b"\xff\xd8\xff\xe0 broken").decode("ascii")
         r = client.post("/api/v1/detect", json={"image_base64": payload})
         assert r.status_code == 422  # base64 合法但图片解码失败
         assert r.json()["code"] == 422
 
     def test_base64_oversize(self, monkeypatch, sample_jpeg):
+        """解码后图片超限 -> 413：JSON 路径按 base64 膨胀 4/3 计阈值，与 multipart 大小限制分开验证。"""
         c, _ = build_client(monkeypatch, max_upload_mb=0.001)
         with c:
             payload = base64.b64encode(sample_jpeg).decode("ascii")
@@ -192,6 +213,7 @@ class TestDetectBase64:
         assert r.status_code == 413
 
     def test_base64_empty_decoded(self, client):
+        """空串 base64 -> 400：编码合法但解码结果为空，属调用方需修正的业务错误（区别于 422 解码失败）。"""
         r = client.post("/api/v1/detect", json={"image_base64": ""})
         assert r.status_code == 400  # base64 合法但解码后为空
         assert r.json()["code"] == 400
@@ -201,6 +223,7 @@ class TestContentLengthGuard:
     """单图接口的 Content-Length 预检：超大请求体在读入内存/临时盘之前拒绝。"""
 
     def test_over_limit_raises_413(self):
+        """Content-Length 超限直接抛 413 ApiError、message 原样透传——超大请求在读入内存/临时盘之前拒绝。"""
         from app.api.detect import _content_length_guard
         from app.errors import ApiError
 
@@ -210,6 +233,7 @@ class TestContentLengthGuard:
         assert e.value.message == "请求体超限"
 
     def test_none_invalid_or_small_pass(self):
+        """三类放行情形：无 Content-Length（chunked）、非法值、正常值——预检只拒确定超限的请求，避免误伤。"""
         from app.api.detect import _content_length_guard
 
         # 无 Content-Length（chunked）或非法值：交给读完后的精确校验兜底
@@ -224,14 +248,17 @@ class TestContentLengthGuard:
         from app.api.detect import _read_body_limited
 
         class FakeRequest:
+            """最小 Request 替身：只实现 stream()，产出两个 chunk（共 10 字节）。"""
             async def stream(self):
                 yield b"12345"
                 yield b"67890"
 
+        # limit=8 < 总长 10：读到第二个 chunk 即超限抛 413，验证不会整段读完才拒绝
         with pytest.raises(ApiError) as e:
             asyncio.run(_read_body_limited(FakeRequest(), 8, "请求体超限"))
         assert e.value.status_code == 413
 
+        # limit=10 恰好等于总长：合法请求完整读出，不被误伤
         body = asyncio.run(_read_body_limited(FakeRequest(), 10, "请求体超限"))
         assert body == b"1234567890"
 
@@ -245,8 +272,10 @@ class TestContentLengthGuard:
 
         from app.api.detect import _read_upload
 
+        # 构造 100 字节的 UploadFile；settings 用 SimpleNamespace 只提供 _read_upload 需要的两个字段
         upload = UploadFile(file=io.BytesIO(b"x" * 100), filename="big.jpg", size=100)
         settings = SimpleNamespace(max_upload_bytes=50, max_upload_mb=50 / 1024 / 1024)
+        # 只读 max+1=51 字节即判定 413：超大 multipart 文件不整段读入内存
         with pytest.raises(ApiError) as e:
             asyncio.run(_read_upload(upload, settings))
         assert e.value.status_code == 413
@@ -285,6 +314,7 @@ class TestDetectBatch:
             assert bad["error"]
 
     def test_batch_all_success(self, monkeypatch, tmp_path):
+        """全好图基线用例：SUCCESS、summary 计数 2/0、逐图 status=ok（与 PARTIAL_SUCCESS 形成对照）。"""
         refs = make_batch_images(tmp_path / "imgs", n_good=2, with_bad=False)
         c, _ = build_client(monkeypatch, batch_local_dir=str(tmp_path / "imgs"))
         with c:
@@ -312,6 +342,7 @@ class TestDetectBatch:
             assert len(failed) == 1 and failed[0]["error_code"] == 400
 
     def test_over_limit_rejected(self, monkeypatch, tmp_path):
+        """图片数超过 batch_max_images=2 -> 400，错误文案带上限数字（接口层数量校验，不建任务）。"""
         c, _ = build_client(
             monkeypatch, batch_max_images=2, batch_local_dir=str(tmp_path)
         )
@@ -324,10 +355,12 @@ class TestDetectBatch:
         assert "不超过 2" in r.json()["message"]
 
     def test_empty_images_rejected(self, client):
+        """images=[] -> 400：空列表不建任务（「至少一张」的业务约束）。"""
         r = client.post("/api/v1/detect/batch", json={"images": []})
         assert r.status_code == 400
 
     def test_invalid_body_rejected(self, client):
+        """非法请求体矩阵 -> 422：非 JSON 文本、缺 images 字段、images 元素非字符串（pydantic 校验兜底）。"""
         # 非 JSON 结构 / 缺少 images 字段 -> 422（请求校验）
         r1 = client.post(
             "/api/v1/detect/batch",
@@ -366,11 +399,15 @@ class TestDetectBatch:
         assert done["request_id"] == "req-batch-trace-001"
 
     def test_job_not_found(self, client):
+        """不存在的 job_id 轮询 -> 404：管理器 get 返回 None 时接口层的约定错误码。"""
         r = client.get("/api/v1/detect/batch/job-nonexistent")
         assert r.status_code == 404
         assert r.json()["code"] == 404
 
     def test_429_concurrency_limit(self, monkeypatch, tmp_path):
+        """并发额度：上限压到 1，检测器 detect 被替换成慢 0.5s 版本拖住首个任务，第二次提交 -> 429；
+        首个任务随后仍能正常完成——限额拒绝的是新提交，不影响在跑任务。
+        """
         import time as _time
 
         imgs = tmp_path / "imgs"
@@ -383,6 +420,8 @@ class TestDetectBatch:
         detector = app.state.detector
         orig = detector.detect
 
+        # 注入点：直接替换 app.state.detector.detect（mock 后端的推理入口），拖长首个任务的处理时间，
+        # 制造「首个任务占用并发额度」的时序窗口；不改管理器内部，验证的是真实 submit 的 429 判定
         def slow_detect(image):
             _time.sleep(0.5)
             return orig(image)
@@ -403,6 +442,8 @@ class TestBatchRestartRecovery:
     """设计文档 V1.3 7.4：服务重启后未完成任务统一置 FAILED（原因：服务重启）。"""
 
     def test_unfinished_marked_failed_after_restart(self, tmp_path):
+        """绕过 HTTP 层直接构造三种落盘状态（PROCESSING / SUCCESS / PARTIAL_SUCCESS），再用新管理器实例
+        从同一状态目录恢复：未完成 -> FAILED（error 固定「服务重启」），两个终态原样保留。"""
         from app.config import Settings
         from app.services.batch import (
             RESTART_ERROR,
@@ -414,7 +455,9 @@ class TestBatchRestartRecovery:
             BatchJobManager,
         )
 
+        # 状态目录指向 tmp_path：与真实 data/ 隔离；m1、m2 共用同一目录，即模拟「重启」前后
         settings = Settings(backend="mock", batch_state_dir=str(tmp_path))
+        # runner 注入空函数：本用例只验证恢复状态机，不触发推理；直接用 _persist 造三种状态
         m1 = BatchJobManager(runner=lambda f, d: {}, settings=settings)
 
         running = BatchJob(job_id="job-restart-running", accepted=3, total=3)

@@ -11,6 +11,7 @@ from tests.conftest import make_suitcase_image
 
 @pytest.fixture()
 def share_dir(tmp_path):
+    """白名单共享目录：一张有效 JPEG 与一张内容损坏的 jpg，供本地拉取用例复用。"""
     d = tmp_path / "share"
     d.mkdir()
     (d / "a.jpg").write_bytes(make_suitcase_image(64, 48))
@@ -19,6 +20,7 @@ def share_dir(tmp_path):
 
 
 def _settings(tmp_path, **kw) -> Settings:
+    """构造指向白名单共享目录的 Settings；kw 覆盖默认项（mock 后端、2s 拉取超时）。"""
     defaults = dict(
         backend="mock",
         batch_local_dir=str(tmp_path / "share"),
@@ -29,21 +31,27 @@ def _settings(tmp_path, **kw) -> Settings:
 
 
 class TestLocalFetch:
+    """本地路径 / file:// 引用拉取：白名单内放行，越界、逃逸、缺失、超限与未配置白名单一律拒绝。"""
+
     def test_absolute_path_inside_allowlist(self, tmp_path, share_dir):
+        """白名单内绝对路径正常拉取：返回文件名，内容以 JPEG 魔数开头。"""
         filename, data = fetch_image(str(share_dir / "a.jpg"), _settings(tmp_path))
         assert filename == "a.jpg"
         assert data[:3] == b"\xff\xd8\xff"
 
     def test_relative_path_resolved_inside_allowlist(self, tmp_path, share_dir):
+        """相对路径被限制在白名单根目录内解析，能读到同一张图。"""
         filename, data = fetch_image("a.jpg", _settings(tmp_path))
         assert filename == "a.jpg" and data
 
     def test_file_url(self, tmp_path, share_dir):
+        """file:// URL 剥前缀后与本地路径同权（含 Windows 盘符规整），返回文件名与内容。"""
         path = share_dir / "a.jpg"
         filename, data = fetch_image(f"file://{path}", _settings(tmp_path))
         assert filename == "a.jpg" and data
 
     def test_path_outside_allowlist_rejected(self, tmp_path, share_dir):
+        """白名单外真实存在的文件也拒绝（400 + 「不在允许目录」）：防任意文件读取。"""
         outside = tmp_path / "secret.txt"
         outside.write_bytes(b"private")
         with pytest.raises(ApiError) as ei:
@@ -52,11 +60,13 @@ class TestLocalFetch:
         assert "不在允许目录" in ei.value.message
 
     def test_missing_file_rejected(self, tmp_path, share_dir):
+        """路径在白名单内但文件不存在 -> 400。"""
         with pytest.raises(ApiError) as ei:
             fetch_image(str(share_dir / "nope.jpg"), _settings(tmp_path))
         assert ei.value.code == 400
 
     def test_no_allowlist_configured_rejects_all_local(self, tmp_path, share_dir):
+        """未配置白名单（空串）时本地引用一律拒绝（400 + 「白名单」），不静默放行。"""
         settings = _settings(tmp_path, batch_local_dir="")
         with pytest.raises(ApiError) as ei:
             fetch_image(str(share_dir / "a.jpg"), settings)
@@ -64,11 +74,13 @@ class TestLocalFetch:
         assert "白名单" in ei.value.message
 
     def test_empty_ref_rejected(self, tmp_path):
+        """纯空白引用 -> 400，不进入本地/http 任一分支。"""
         with pytest.raises(ApiError) as ei:
             fetch_image("   ", _settings(tmp_path))
         assert ei.value.code == 400
 
     def test_oversize_rejected(self, tmp_path, share_dir):
+        """上限压到 ~1KB、图片约 15KB -> 413：有界读取超限即拒，不整读再判大小。"""
         big = share_dir / "big.jpg"
         big.write_bytes(make_suitcase_image(640, 480))  # ~15 KB
         settings = _settings(tmp_path, max_upload_mb=0.001)  # ~1 KB
@@ -84,6 +96,8 @@ class TestLocalFetch:
 
 
 class TestHttpFetch:
+    """http 引用下载主路径：默认放行环回/私网（本机对象存储用法），不可达时报 400「下载失败」。"""
+
     def test_unreachable_url_rejected_fast(self, tmp_path):
         """连接不可达的 http 引用 -> 400（下载失败）。
 
@@ -96,6 +110,7 @@ class TestHttpFetch:
         assert "下载失败" in ei.value.message
 
     def test_ipv6_loopback_default_allowed(self, tmp_path):
+        """IPv6 环回 ::1 默认放行：走到下载阶段连接拒绝，报「下载失败」而非「不允许」。"""
         settings = _settings(tmp_path, batch_fetch_timeout_seconds=0.5)
         with pytest.raises(ApiError) as ei:
             fetch_image("http://[::1]:1/x.jpg", settings)
@@ -113,12 +128,14 @@ class TestSsrfGuard:
         assert "不允许" in ei.value.message
 
     def test_loopback_blocked_when_strict(self, tmp_path):
+        """收紧模式（allow_private=false）下环回 127.0.0.1 在连接前被地址策略拒绝。"""
         settings = _settings(tmp_path, batch_url_allow_private_ip=False)
         with pytest.raises(ApiError) as ei:
             fetch_image("http://127.0.0.1:9/x.jpg", settings)
         assert "不允许" in ei.value.message
 
     def test_private_blocked_when_strict(self, tmp_path):
+        """收紧模式下私网 10.0.0.1 在连接前被拒绝：默认放行的内网地址可一键收紧。"""
         settings = _settings(tmp_path, batch_url_allow_private_ip=False)
         with pytest.raises(ApiError) as ei:
             fetch_image("http://10.0.0.1/x.jpg", settings)
@@ -161,6 +178,7 @@ class TestSsrfGuard:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
+                """任何 GET 都 302 跳向云元数据地址，模拟恶意重定向。"""
                 self.send_response(302)
                 self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
                 self.end_headers()
