@@ -1622,26 +1622,29 @@ function drawScene(c2d, img, scale, dx, dy, opts) {
     c2d.restore();
   }
 
-  // 预测：实线 + 置信度标签
-  for (const det of opts.dets || []) {
-    if (hidden && hidden.has(det.class_id)) continue;
-    const meta = classMeta(det.class_id);
-    const x1 = dx + det.bbox[0] * scale, y1 = dy + det.bbox[1] * scale;
-    const x2 = dx + det.bbox[2] * scale, y2 = dy + det.bbox[3] * scale;
-    c2d.lineWidth = 2 * ss;
-    c2d.strokeStyle = rgb(meta.color);
-    c2d.strokeRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
+  // 预测：实线 + 置信度标签；showPred !== false 才画（调用方不传视为画，
+  // 查看器里由 lbOverlayOpts 按「预测勾选 / 原图模式」算出）
+  if (opts.showPred !== false) {
+    for (const det of opts.dets || []) {
+      if (hidden && hidden.has(det.class_id)) continue;
+      const meta = classMeta(det.class_id);
+      const x1 = dx + det.bbox[0] * scale, y1 = dy + det.bbox[1] * scale;
+      const x2 = dx + det.bbox[2] * scale, y2 = dy + det.bbox[3] * scale;
+      c2d.lineWidth = 2 * ss;
+      c2d.strokeStyle = rgb(meta.color);
+      c2d.strokeRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
 
-    const label = `${meta.name} ${det.confidence.toFixed(2)}`;
-    c2d.font = `${11 * ss}px ui-monospace, monospace`;
-    const tw = c2d.measureText(label).width;
-    const lh = 15 * ss;
-    let ly = y1 - lh;
-    if (ly < dy) ly = y2;  // 顶部放不下时贴框底
-    c2d.fillStyle = rgb(meta.color);
-    c2d.fillRect(x1, ly, tw + 8 * ss, lh);
-    c2d.fillStyle = "#fff";
-    c2d.fillText(label, x1 + 4 * ss, ly + 11 * ss);
+      const label = `${meta.name} ${det.confidence.toFixed(2)}`;
+      c2d.font = `${11 * ss}px ui-monospace, monospace`;
+      const tw = c2d.measureText(label).width;
+      const lh = 15 * ss;
+      let ly = y1 - lh;
+      if (ly < dy) ly = y2;  // 顶部放不下时贴框底
+      c2d.fillStyle = rgb(meta.color);
+      c2d.fillRect(x1, ly, tw + 8 * ss, lh);
+      c2d.fillStyle = "#fff";
+      c2d.fillText(label, x1 + 4 * ss, ly + 11 * ss);
+    }
   }
 }
 
