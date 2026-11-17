@@ -1,0 +1,29 @@
+# 持续集成：push / PR 触发 ruff + 全量 pytest。
+# 测试套件无需模型权重（conftest 默认 mock 后端），requirements-dev.txt 也
+# 不含 ultralytics/torch 训练栈，与 README「测试」一节的本地口径一致。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖（requirements-dev.txt，不含训练栈）
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Ruff 静态检查
+        run: python -m ruff check .
+
+      - name: Pytest 全量测试
+        run: python -m pytest tests/ -q
