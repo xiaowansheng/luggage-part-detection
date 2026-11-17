@@ -7,3 +7,6 @@ pydantic-settings>=2.2
 Pillow>=10.0
 numpy>=1.24
 PyYAML>=6.0
+# ONNX 生产后端（SUITCASE_BACKEND=onnx 必需；detector.py 运行时延迟导入，
+# 缺失时选择 onnx 后端会报错——训练链路的 requirements-train.txt 亦依赖本项）
+onnxruntime>=1.17
