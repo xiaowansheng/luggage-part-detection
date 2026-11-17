@@ -344,7 +344,7 @@
   /* ---- 放大查看（lightbox） ---- */
   #lightbox {
     position: fixed; inset: 0; z-index: 50;
-    background: rgba(15,18,22,.94);
+    background: #101318;
     display: flex; flex-direction: column;
   }
   .lb-bar {
@@ -373,23 +373,11 @@
   .lb-btn:hover { background: rgba(255,255,255,.18); }
   .lb-pct { min-width: 46px; text-align: center; font-size: 12px; color: #e5e7eb; font-family: var(--mono); }
   .lb-close { margin-left: 2px; }
-  .lb-stage { flex: 1; display: flex; overflow: hidden; user-select: none; }
-  .lb-overview {
-    width: 300px; flex: none; position: relative; overflow: hidden;
-    cursor: crosshair; touch-action: none;
-    border-right: 1px solid rgba(255,255,255,.08);
+  .lb-stage {
+    flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; user-select: none;
   }
-  .lb-mag { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
-  .lb-mag.dragging { cursor: grabbing; }
-  .lb-overview, .lb-mag {
-    background:
-      linear-gradient(45deg, #20242a 25%, transparent 25%) -10px 0/20px 20px,
-      linear-gradient(-45deg, #20242a 25%, transparent 25%) -10px 0/20px 20px,
-      linear-gradient(45deg, transparent 75%, #20242a 75%) -10px 0/20px 20px,
-      linear-gradient(-45deg, transparent 75%, #20242a 75%) -10px 0/20px 20px,
-      #171a1f;
-  }
-  .lb-overview canvas, #lbCanvas { position: absolute; inset: 0; display: block; }
+  .lb-stage.dragging { cursor: grabbing; }
+  #lbCanvas { position: absolute; inset: 0; display: block; }
 
   /* ---- toast ---- */
   #toast {
@@ -712,12 +700,7 @@
     <button class="lb-btn" id="lbClose" title="关闭（Esc）">✕</button>
   </div>
   <div class="lb-stage" id="lbStage">
-    <div class="lb-overview" id="lbOverview">
-      <canvas id="lbOverviewCanvas"></canvas>
-    </div>
-    <div class="lb-mag" id="lbMag">
-      <canvas id="lbCanvas"></canvas>
-    </div>
+    <canvas id="lbCanvas"></canvas>
   </div>
 </div>
 
@@ -767,10 +750,6 @@ const logView = $("#logView");
 const lbStage = $("#lbStage");
 const lbCanvas = $("#lbCanvas");
 const lbCtx = lbCanvas.getContext("2d");
-const lbOverview = $("#lbOverview");
-const lbOverviewCanvas = $("#lbOverviewCanvas");
-const octx = lbOverviewCanvas.getContext("2d");
-const lbMag = $("#lbMag");
 
 // 上传图片的 objectURL 缓存：同一 File 多处复用（画布 / lightbox / 新标签原图）
 const objectUrls = new Map();
@@ -1803,10 +1782,8 @@ $("#lbModeOrig").addEventListener("click", () => lbSetMode("orig"));
    load(i)：把第 i 张载入主画布（主界面 ‹ › 用）；
    lbLoad(i)：查看器内的翻页动作（按来源决定是否重开查看器）。 */
 function lbClearCanvas() {
-  for (const [cv, c] of [[lbCanvas, lbCtx], [lbOverviewCanvas, octx]]) {
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, cv.width, cv.height);
-  }
+  lbCtx.setTransform(1, 0, 0, 1, 0, 0);
+  lbCtx.clearRect(0, 0, lbCanvas.width, lbCanvas.height);
   $("#lbPct").textContent = "…";
 }
 
@@ -1887,7 +1864,7 @@ function lbOverlayOpts() {
 function lbClampCenter() {
   const lb = state.lb;
   if (!lb.img || !lb.scale) return;
-  const mw = lbMag.clientWidth, mh = lbMag.clientHeight;
+  const mw = lbStage.clientWidth, mh = lbStage.clientHeight;
   const iw = lb.img.naturalWidth, ih = lb.img.naturalHeight;
   const hx = mw / (2 * lb.scale), hy = mh / (2 * lb.scale);
   // 视口始终落在图片范围内：图比视口小时固定居中，图比视口大时贴边钳制
@@ -1908,41 +1885,22 @@ function renderLightbox() {
   const lb = state.lb;
   if (!lb.open || !lb.img) return;
   const dpr = window.devicePixelRatio || 1;
-  const ovW = lbOverview.clientWidth, ovH = lbOverview.clientHeight;
-  const mw = lbMag.clientWidth, mh = lbMag.clientHeight;
-  if (!ovW || !ovH || !mw || !mh) return;
+  const vw = lbStage.clientWidth, vh = lbStage.clientHeight;
+  if (!vw || !vh) return;
   const iw = lb.img.naturalWidth, ih = lb.img.naturalHeight;
-  const magFit = Math.min(mw / iw, mh / ih);
-  if (lb.scale === null || lb.scale === undefined) lb.scale = Math.min(8, Math.max(1, 2 * magFit));
+  const fit = Math.min(vw / iw, vh / ih);
+  if (lb.scale === null || lb.scale === undefined) lb.scale = Math.min(8, Math.max(1, 2 * fit));
   if (lb.cx === null || lb.cx === undefined) lb.cx = iw / 2;
   if (lb.cy === null || lb.cy === undefined) lb.cy = ih / 2;
   lbClampCenter();
   const opts = lbOverlayOpts();
 
-  // 概览窗格：整图适应 + 视口指示框（指示右侧正在放大的区域）
-  lb.ovScale = Math.min((ovW - 16) / iw, (ovH - 16) / ih, 1);
-  lb.ovDX = (ovW - iw * lb.ovScale) / 2;
-  lb.ovDY = (ovH - ih * lb.ovScale) / 2;
-  sizeCanvas(lbOverviewCanvas, ovW, ovH, dpr);
-  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  octx.clearRect(0, 0, ovW, ovH);
-  drawScene(octx, lb.img, lb.ovScale, lb.ovDX, lb.ovDY, opts);
-  const vw = mw / lb.scale, vh = mh / lb.scale;  // 放大窗格看到的图像范围（图像像素）
-  const rx = lb.ovDX + (lb.cx - vw / 2) * lb.ovScale;
-  const ry = lb.ovDY + (lb.cy - vh / 2) * lb.ovScale;
-  octx.lineWidth = 3;
-  octx.strokeStyle = "rgba(0,0,0,.55)";
-  octx.strokeRect(rx, ry, vw * lb.ovScale, vh * lb.ovScale);
-  octx.lineWidth = 1.5;
-  octx.strokeStyle = "rgba(255,255,255,.95)";
-  octx.strokeRect(rx, ry, vw * lb.ovScale, vh * lb.ovScale);
-
   // 放大窗格：以 (cx, cy) 为中心、scale 为倍率；框线/字号按 styleScale 保持屏幕恒定
-  sizeCanvas(lbCanvas, mw, mh, dpr);
+  sizeCanvas(lbCanvas, vw, vh, dpr);
   lbCtx.setTransform(1, 0, 0, 1, 0, 0);
   lbCtx.clearRect(0, 0, lbCanvas.width, lbCanvas.height);
   const t = dpr * lb.scale;
-  lbCtx.setTransform(t, 0, 0, t, dpr * (mw / 2 - lb.cx * lb.scale), dpr * (mh / 2 - lb.cy * lb.scale));
+  lbCtx.setTransform(t, 0, 0, t, dpr * (vw / 2 - lb.cx * lb.scale), dpr * (vh / 2 - lb.cy * lb.scale));
   drawScene(lbCtx, lb.img, 1, 0, 0, { ...opts, styleScale: 1 / lb.scale });
   $("#lbPct").textContent = `${Math.round(lb.scale * 100)}%`;
 }
@@ -1973,9 +1931,8 @@ $("#lbZoomOut").addEventListener("click", () => lbZoomAt(state.lb.cx, state.lb.c
 $("#lbFit").addEventListener("click", () => {
   const lb = state.lb;
   if (!lb.img) return;
-  const mw = lbMag.clientWidth, mh = lbMag.clientHeight;
-  // 适应：右侧放大窗格完整显示整张图
-  lb.scale = Math.min(8, Math.max(0.1, Math.min(mw / lb.img.naturalWidth, mh / lb.img.naturalHeight)));
+  // 适应：完整显示整张图
+  lb.scale = Math.min(8, Math.max(0.1, Math.min(lbStage.clientWidth / lb.img.naturalWidth, lbStage.clientHeight / lb.img.naturalHeight)));
   lb.cx = lb.img.naturalWidth / 2;
   lb.cy = lb.img.naturalHeight / 2;
   renderLightbox();
@@ -1994,38 +1951,22 @@ $("#lbClose").addEventListener("click", closeLightbox);
 lbStage.addEventListener("wheel", (e) => {
   if (!state.lb.open || !state.lb.img || !state.lb.scale) return;
   e.preventDefault();
-  const r = lbMag.getBoundingClientRect();
-  const overMag = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-  if (overMag) {
-    // 以鼠标下的图像点为锚缩放
-    const ax = state.lb.cx + (e.clientX - r.left - r.width / 2) / state.lb.scale;
-    const ay = state.lb.cy + (e.clientY - r.top - r.height / 2) / state.lb.scale;
-    lbZoomAt(ax, ay, e.deltaY < 0 ? 1.2 : 1 / 1.2);
-  } else {
-    lbZoomAt(state.lb.cx, state.lb.cy, e.deltaY < 0 ? 1.2 : 1 / 1.2);
-  }
+  // 以鼠标下的图像点为锚缩放
+  const r = lbStage.getBoundingClientRect();
+  const ax = state.lb.cx + (e.clientX - r.left - r.width / 2) / state.lb.scale;
+  const ay = state.lb.cy + (e.clientY - r.top - r.height / 2) / state.lb.scale;
+  lbZoomAt(ax, ay, e.deltaY < 0 ? 1.2 : 1 / 1.2);
 }, { passive: false });
 
-// 概览图上移动鼠标：放大窗格实时跟随鼠标位置（放大镜核心交互）
-lbOverview.addEventListener("mousemove", (e) => {
-  const lb = state.lb;
-  if (!lb.open || !lb.img || lb.ovScale === undefined) return;
-  const r = lbOverview.getBoundingClientRect();
-  lb.cx = (e.clientX - r.left - lb.ovDX) / lb.ovScale;
-  lb.cy = (e.clientY - r.top - lb.ovDY) / lb.ovScale;
-  lbClampCenter();
-  lbScheduleRender();
-});
-
-// 放大窗格拖拽平移（move/up 绑 window：拖出窗格不中断、不卡死）
-lbMag.addEventListener("pointerdown", (e) => {
+// 拖拽平移（move/up 绑 window：拖出窗格不中断、不卡死）
+lbStage.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || !state.lb.img) return;
   e.preventDefault();  // 阻止拖拽选中页面文本 / 触发原生拖动
   state.lb.dragging = true;
   state.lb.lastX = e.clientX;
   state.lb.lastY = e.clientY;
-  lbMag.classList.add("dragging");
-  try { lbMag.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+  lbStage.classList.add("dragging");
+  try { lbStage.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
 });
 window.addEventListener("pointermove", (e) => {
   if (!state.lb.dragging) return;
@@ -2040,7 +1981,7 @@ window.addEventListener("pointermove", (e) => {
 ["pointerup", "pointercancel"].forEach((ev) =>
   window.addEventListener(ev, () => {
     state.lb.dragging = false;
-    lbMag.classList.remove("dragging");
+    lbStage.classList.remove("dragging");
   })
 );
 
