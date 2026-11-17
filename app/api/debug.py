@@ -28,11 +28,11 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app import errors
+from app.api.response import ok
 from app.config import ROOT
 from app.schemas.debug import DebugTaskRequest
 from app.services import debug_env
 from app.services.debug_infer import DetectorOverrides, resolve_weights
-from app.services.detector import ok
 
 
 def _is_local_host(host: str) -> bool:

@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
 from app import errors
+from app.api.response import ok
 from app.schemas.detection import (
     BatchJobData,
     BatchSubmitData,
@@ -30,8 +31,8 @@ from app.schemas.detection import (
     HealthData,
     ModelInfoData,
 )
-from app.services import detector as detector_service
 from app.services.batch import BatchJobManager, check_batch_limit
+from app.services.pipeline import run_inference
 
 router = APIRouter(prefix="/api/v1")
 
@@ -212,14 +213,14 @@ async def detect(
     # 全局信号量限制同时推理的图片数（设计文档 V1.2 7.4）
     async with request.app.state.inference_limiter:
         data = await asyncio.to_thread(
-            detector_service.run_inference,
+            run_inference,
             detector,
             image_bytes,
             request_id=getattr(request.state, "request_id", None),
             visualize=visualize,
         )
     DetectData.model_validate(data)  # 输出前过一遍模型校验
-    return detector_service.ok(data)
+    return ok(data)
 
 
 @router.post(
@@ -270,7 +271,7 @@ async def detect_batch(request: Request):
         accepted=len(refs),
         poll_url=f"/api/v1/detect/batch/{job_id}",
     ).model_dump()
-    return detector_service.ok(data)
+    return ok(data)
 
 
 @router.get(
@@ -285,7 +286,7 @@ def get_batch_job(request: Request, job_id: str):
         raise errors.not_found(f"批量任务不存在或已过期: {job_id}")
     data = job.to_dict()
     BatchJobData.model_validate(data)
-    return detector_service.ok(data)
+    return ok(data)
 
 
 @router.get("/health", summary="健康检查")
@@ -297,7 +298,7 @@ def health(request: Request):
         model_version=detector.model_version,
         uptime_seconds=round(time.time() - _STARTED_AT, 1),
     ).model_dump()
-    return detector_service.ok(data)
+    return ok(data)
 
 
 @router.get("/model/info", summary="模型版本、类别及运行配置")
@@ -306,4 +307,4 @@ def model_info(request: Request):
     detector = _get_detector(request)
     info = detector.info()
     ModelInfoData.model_validate(info)
-    return detector_service.ok(info)
+    return ok(info)

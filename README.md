@@ -32,9 +32,11 @@
 ├── app/                      # FastAPI 推理服务
 │   ├── main.py               # 应用入口（统一错误结构、request_id 中间件）
 │   ├── api/detect.py         # 单图（文件流/Base64）/ 批量（URL 列表）/ health / model info 路由
+│   ├── api/response.py       # 统一成功响应外壳 {code, message, data}（设计文档 7.1）
 │   ├── api/debug.py          # 调试台接口（环境探测、数据集、参数覆盖推理、训练/评估/导出任务）
 │   ├── static/debug.html     # 单文件调试页（无构建、无 CDN，随服务一起启动）
-│   ├── services/detector.py  # ultralytics / onnx / mock 三种检测后端 + 两阶段裁剪检测（V1.3 4.4）+ 推理流水线
+│   ├── services/detector.py  # ultralytics / onnx / mock 三种检测后端 + 两阶段裁剪检测（V1.3 4.4）+ 权重解析
+│   ├── services/pipeline.py  # 单图推理流水线与启动预热（校验/推理/关联/难例/可视化 → 结构化结果）
 │   ├── services/debug_*.py   # 调试台：环境探测、独立检测器缓存、脚本任务子进程管理
 │   ├── services/batch.py     # 批量异步任务（URL 引用拉取、PARTIAL_SUCCESS 状态机、落盘、重启恢复、并发限制）
 │   ├── services/fetcher.py   # 批量图片引用拉取（http(s) 下载 / 白名单内本地路径，V1.3 7.1）

@@ -19,10 +19,11 @@ from app.api.debug import router as debug_router
 from app.api.detect import router as detect_router
 from app.config import Settings
 from app.errors import ApiError
-from app.services import detector as detector_service
 from app.services.batch import BatchJobManager
 from app.services.debug_infer import DebugDetectorCache
 from app.services.debug_jobs import DebugJobManager
+from app.services.detector import create_detector
+from app.services.pipeline import run_inference, warmup_detector
 from app.utils.classes import load_class_catalog
 from app.utils.image import new_request_id
 
@@ -60,7 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _setup_logging(settings.log_level)
 
     catalog = load_class_catalog(settings.classes_file)
-    detector = detector_service.create_detector(settings, catalog)
+    detector = create_detector(settings, catalog)
 
     @asynccontextmanager
     async def lifespan(app_: FastAPI):
@@ -70,7 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # 多 worker 部署时每个 worker 各自预热一次。失败只告警不阻断启动。
         if settings.warmup_enabled:
             try:
-                durations = detector_service.warmup_detector(detector)
+                durations = warmup_detector(detector)
                 logger.info(
                     "推理预热完成（%d 次 dummy 推理，%s ms，首次/稳态）",
                     len(durations),
@@ -106,7 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # （设计文档 V1.2 7.4，GPU 建议 1~2，可用 SUITCASE_INFERENCE_CONCURRENCY 配置）
     app.state.inference_limiter = asyncio.Semaphore(settings.inference_concurrency)
     app.state.batch_manager = BatchJobManager(
-        runner=lambda filename, data: detector_service.run_inference(detector, data),
+        runner=lambda filename, data: run_inference(detector, data),
         settings=settings,
         limiter=app.state.inference_limiter,
     )

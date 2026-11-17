@@ -1,16 +1,17 @@
-"""检测后端与推理流水线（设计文档 3·推理服务、4·核心算法、7.3·推理处理流程）。
+"""检测后端与工厂（设计文档 3·推理服务、4·核心算法）。
 
 提供三种后端：
 - UltralyticsDetector：加载 .pt 权重，训练与基线验证阶段优先（设计文档 8）。
 - OnnxDetector：加载 ONNX Runtime，CPU/部署场景；自行实现 letterbox 预处理、
-  置信度过滤、NMS 与坐标还原，对应设计文档 7.3 的 1~6 步。同时支持 YOLO26 双头的
+  置信度过滤、NMS 与坐标还原，对应设计文档 7.3 的 2~5 步。同时支持 YOLO26 双头的
   两种导出布局：one-to-many（锚点输出，需 NMS）与 one-to-one（端到端，无 NMS）。
 - MockDetector：无模型文件时的确定性假检测，用于接口开发与测试。
+
+单图完整推理链路（校验/推理/关联/难例/可视化/结构化结果）与启动预热在
+app/services/pipeline.py；统一成功响应外壳 ok() 在 app/api/response.py。
 """
 from __future__ import annotations
 
-import base64
-import io
 import logging
 import random
 import time
@@ -23,27 +24,10 @@ import numpy as np
 from PIL import Image
 
 from app.config import Settings, resolve_path
-from app.services.association import (
-    NON_PART_CLASS_NAMES,
-    assign_suitcase_ids,
-    box_iou,
-)
-from app.services.hard_examples import (
-    LOW_CONF_RANGE,
-    detect_reasons,
-    save_hard_example,
-)
+from app.services.association import box_iou
 from app.utils.classes import ClassCatalog
-from app.utils.image import (
-    LetterboxResult,
-    letterbox,
-    new_image_id,
-    new_request_id,
-    restore_boxes,
-    validate_and_load,
-)
+from app.utils.image import LetterboxResult, letterbox, restore_boxes
 from app.utils.model_meta import load_meta, resolve_version
-from app.utils.visualization import DrawItem, draw_detections
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +125,24 @@ def discover_model_file(
         return None
     # 跨版本按修改时间取最新：新训练导出的版本目录自然胜出
     return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def resolve_model_weights(settings: Settings) -> Path | None:
+    """按当前配置解析应加载的权重文件（只解析、不构造检测器）。
+
+    create_detector 与调试台展示（debug_infer.resolve_weights）共用这一份
+    解析顺序，避免两处各自实现后漂移：backend=mock 恒为 None；显式
+    model_path 不存在时抛 FileNotFoundError；否则按 models/<版本>/weights/
+    自动发现（ultralytics 后端只认 .pt，auto/onnx 优先 ONNX）。
+    """
+    if settings.backend == "mock":
+        return None
+    if settings.model_path:
+        weights = resolve_path(settings.model_path)
+        if not weights.exists():
+            raise FileNotFoundError(f"模型文件不存在: {weights}")
+        return weights
+    return discover_model_file("models", prefer_onnx=settings.backend != "ultralytics")
 
 
 def _meta_class_names(raw) -> list[str]:
@@ -710,7 +712,7 @@ class TwoStageDetector(BaseDetector):
 
 
 # ---------------------------------------------------------------------------
-# 工厂与推理流水线
+# 工厂
 # ---------------------------------------------------------------------------
 
 def create_detector(settings: Settings, catalog: ClassCatalog) -> BaseDetector:
@@ -721,14 +723,9 @@ def create_detector(settings: Settings, catalog: ClassCatalog) -> BaseDetector:
     ValueError（附可操作提示），不静默回退。
     """
     backend = settings.backend
-    weights: Path | None = None
-    if backend in ("auto", "ultralytics", "onnx"):
-        if settings.model_path:
-            weights = resolve_path(settings.model_path)
-            if not weights.exists():
-                raise FileNotFoundError(f"模型文件不存在: {weights}")
-        else:
-            weights = discover_model_file("models", prefer_onnx=backend != "ultralytics")
+    # 权重解析统一走 resolve_model_weights：与调试台展示（debug_infer.resolve_weights）
+    # 共用同一实现，两处解析顺序不会漂移
+    weights = resolve_model_weights(settings)
 
     if backend == "mock" or (backend == "auto" and weights is None):
         if backend != "mock":
@@ -769,141 +766,3 @@ def _maybe_wrap_two_stage(
     if settings.two_stage:
         return TwoStageDetector(detector, catalog, settings)
     return detector
-
-
-def warmup_detector(detector: BaseDetector, runs: int = 2) -> list[float]:
-    """启动期预热：用纯色 dummy 图完整跑 detect()，把「首次推理慢」挪到服务启动期。
-
-    为什么会话建好后首次推理仍慢：InferenceSession 构造只完成图加载与优化，
-    ORT 首次 session.run 还要付出一次性成本——内存竞技场（arena）按需扩容、
-    算子内核选择/缓存、线程池 spin-up；.pt 后端的 torch 首跑同理。表现为
-    服务启动后的第一个请求显著慢于后续请求。走 detect() 整链路预热（而非裸
-    session.run），可同时覆盖 letterbox 等预处理路径；两阶段包装器共用同一
-    内层会话，一阶段预热即付清二阶段 session.run 的一次性成本（纯灰图通常
-    检不出主体、不进裁剪分支——该分支只有廉价的 PIL 裁剪与同一 letterbox
-    路径，无额外首跑开销）。
-
-    dummy 图内容不影响预热效果：letterbox 会把任意输入缩放到模型固定输入尺寸
-    （ONNX 静态 imgsz），张量形状恒定，首跑要初始化的内存/内核路径完全一致。
-
-    返回每次 run 的耗时毫秒数（detect 内部口径，仅模型推理）；调用方需兜底
-    异常（预热失败记日志即可，不阻断服务启动）。
-    """
-    size = int(detector.settings.inference_image_size)
-    # 填充色取 114 灰（YOLO letterbox 惯例填充色），与真实推理输入分布相近
-    dummy = Image.new("RGB", (size, size), (114, 114, 114))
-    durations: list[float] = []
-    # max(1, runs)：铉到至少 1 次，防误传 0/负数返回空列表造成「已预热」假象
-    for _ in range(max(1, runs)):
-        _, ms = detector.detect(dummy)
-        durations.append(ms)
-    return durations
-
-
-def run_inference(
-    detector: BaseDetector,
-    image_bytes: bytes,
-    *,
-    request_id: str | None = None,
-    visualize: bool = False,
-) -> dict:
-    """单图完整流水线：校验 -> 预处理+推理+后处理 -> 结构化结果（设计文档 7.3）。
-
-    耗时口径：inference_time_ms 仅模型推理；total_time_ms 为服务端整段处理
-    （校验、解码、预处理、推理、后处理与结果构建），对应设计文档 7.2 的
-    端到端延迟口径（网络传输与序列化需在客户端/网关侧另测）。
-    """
-    t_total = time.perf_counter()
-    catalog, settings = detector.catalog, detector.settings
-    loaded = validate_and_load(
-        image_bytes,
-        max_bytes=settings.max_upload_bytes,
-        max_long_side=settings.max_image_long_side,
-        min_long_side=settings.min_image_long_side,
-        downscale_oversize=settings.downscale_oversize,
-        max_pixels=settings.max_image_pixels,
-    )
-    detections, infer_ms = detector.detect(loaded.image)
-
-    # 部件-箱体几何关联（设计文档 V1.2 4.5：默认关闭，开启后 1~N / -1；
-    # V1.6 4.5：luggage_tray / backpack 是容器/独立物，不参与归属，固定 -1）
-    if settings.associate:
-        assign_suitcase_ids(
-            detections,
-            catalog.by_name("suitcase_body").id,
-            non_part_class_ids=frozenset(
-                c.id for c in catalog.classes if c.name in NON_PART_CLASS_NAMES
-            ),
-        )
-
-    # 输出按置信度降序：调用方/前端拿到即有序，无需再排
-    items = sorted(detections, key=lambda d: -d.confidence)
-    det_dicts = [
-        {
-            "suitcase_id": d.suitcase_id,
-            "class_id": d.class_id,
-            "class_name": catalog.names[d.class_id],
-            "confidence": round(d.confidence, 4),
-            "bbox": [round(v, 1) for v in d.bbox],
-        }
-        for d in items
-    ]
-
-    visualization_base64: str | None = None
-    if visualize:
-        # 零检测时也返回叠加图（原图）：调用方不应区分不出「未请求可视化」
-        # 与「请求了但没有目标」（schemas/detection.py 的字段描述）
-        drawn = draw_detections(
-            loaded.image,
-            [
-                DrawItem(d.class_id, catalog.names[d.class_id], d.confidence, d.bbox)
-                for d in items
-            ],
-            catalog,
-        )
-        buf = io.BytesIO()
-        drawn.save(buf, format="PNG")
-        visualization_base64 = base64.b64encode(buf.getvalue()).decode("ascii")
-
-    result = {
-        "request_id": request_id or new_request_id(),
-        "image_id": new_image_id(),
-        "image_width": loaded.width,
-        "image_height": loaded.height,
-        "model_version": detector.model_version,
-        "detections": det_dicts,
-        "inference_time_ms": round(infer_ms, 2),
-        "total_time_ms": 0.0,  # 下面回填，保持字段顺序稳定
-        "warnings": loaded.warnings,
-        "visualization_base64": visualization_base64,
-    }
-    # total 口径包含推理，必须 >= 推理耗时：后端自报耗时可能大于实测（mock 的假耗时、
-    # GPU 异步计时偏差），直接相加会出现 total < inference 的自相矛盾指标
-    total_ms = round((time.perf_counter() - t_total) * 1000.0, 2)
-    result["total_time_ms"] = max(total_ms, result["inference_time_ms"])
-
-    # 难例触发捕获与落盘（设计文档 V1.2 5.5，一期）；失败不影响接口响应
-    if settings.hard_example_capture:
-        try:
-            # 低置信窗口下限取 max(0.30, conf_threshold)：阈值抬高时避免窗口死区，
-            # 阈值低于 0.30 时仍保留设计文档 [0.30, 0.50) 的边缘样本口径；
-            # 阈值 ≥ 0.50 时窗口为空，停用该触发器
-            window_low = max(LOW_CONF_RANGE[0], settings.conf_threshold)
-            reasons = detect_reasons(
-                detections,
-                catalog,
-                low_conf=(window_low, LOW_CONF_RANGE[1])
-                if window_low < LOW_CONF_RANGE[1]
-                else None,
-            )
-            if reasons:
-                save_hard_example(settings, loaded.image, result, reasons)
-        except Exception as exc:
-            logger.warning("难例捕获异常（不影响接口响应）: %s", exc)
-
-    return result
-
-
-def ok(data) -> dict:
-    """统一成功响应外壳：业务 code=0，data 原样透传。"""
-    return {"code": 0, "message": "success", "data": data}

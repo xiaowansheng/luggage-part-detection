@@ -20,13 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app import errors
-from app.config import ROOT, Settings, resolve_path
-from app.services.detector import (
-    BaseDetector,
-    create_detector,
-    discover_model_file,
-    run_inference,
-)
+from app.config import ROOT, Settings
+from app.services.detector import BaseDetector, create_detector, resolve_model_weights
+from app.services.pipeline import run_inference
 from app.utils.classes import ClassCatalog
 
 # 调试检测器缓存上限（份）：调参常见组合就几种，3 份够用且显存/内存可控
@@ -65,12 +61,15 @@ class DetectorOverrides:
 
 
 def resolve_weights(settings: Settings) -> Path | None:
-    """与 create_detector 相同的权重解析顺序，仅用于页面上展示「实际加载了哪个文件」。"""
-    if settings.model_path:
-        path = resolve_path(settings.model_path)
-        return path if path.exists() else None
-    # 与 create_detector 一致：ultralytics 后端只认 .pt，发现顺序不混入 ONNX
-    return discover_model_file("models", prefer_onnx=settings.backend != "ultralytics")
+    """与 create_detector 完全同一的权重解析（resolve_model_weights），仅用于展示。
+
+    显式 model_path 缺失时解析器抛 FileNotFoundError，这里按「未找到」展示
+    （供页面提示），不让环境页接口报错。
+    """
+    try:
+        return resolve_model_weights(settings)
+    except FileNotFoundError:
+        return None
 
 
 class DebugDetectorCache:

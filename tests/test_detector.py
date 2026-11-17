@@ -16,10 +16,9 @@ from app.services.detector import (
     create_detector,
     multiclass_nms,
     nms_numpy,
-    run_inference,
     same_class_nms,
-    warmup_detector,
 )
+from app.services.pipeline import run_inference, warmup_detector
 from app.utils.classes import load_class_catalog
 from tests.conftest import make_suitcase_image
 
