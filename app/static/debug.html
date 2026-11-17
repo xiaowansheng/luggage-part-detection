@@ -1885,7 +1885,7 @@ function renderLightbox() {
   if (!vw || !vh) return;
   const iw = lb.img.naturalWidth, ih = lb.img.naturalHeight;
   const fit = Math.min(vw / iw, vh / ih);
-  if (lb.scale === null || lb.scale === undefined) lb.scale = Math.min(8, Math.max(1, 2 * fit));
+  if (lb.scale === null || lb.scale === undefined) lb.scale = fit;  // 默认适应窗口，整图可见后再滚轮放大
   if (lb.cx === null || lb.cx === undefined) lb.cx = iw / 2;
   if (lb.cy === null || lb.cy === undefined) lb.cy = ih / 2;
   lbClampCenter();
