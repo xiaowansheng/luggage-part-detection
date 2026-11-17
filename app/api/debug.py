@@ -285,7 +285,9 @@ async def debug_infer(
     settings = request.app.state.settings
 
     if file is not None and file.filename:
-        data = await file.read()
+        # 有界读取（与业务单图接口 _read_upload 同一纪律）：最多读 max+1 字节，
+        # 超限由下方统一的 413 校验拦截，不把超大上传整体读进内存
+        data = await file.read(settings.max_upload_bytes + 1)
         source = {"kind": "upload", "name": file.filename}
     elif dataset_path:
         path = _safe_image_path(request, dataset_path)
