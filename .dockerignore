@@ -1,0 +1,37 @@
+# 构建上下文裁剪：生产镜像只装推理运行所需（app/ + configs/），其余全部不进镜像
+# （配合 Dockerfile 的 COPY 白名单，双保险）
+
+# Git 与本机工具产物
+.git
+.gitignore
+.pytest_cache
+.ruff_cache
+.workbuddy
+.zwork
+
+# 虚拟环境：镜像内按 requirements.txt 重建
+.venv
+
+# 环境变量：凭据不进镜像；运行时经 compose env_file 注入进程环境变量
+.env
+.env.example
+
+# 数据与权重：models/ 不入库也不入镜像（运行时只读挂载），data/ 由卷提供
+models
+data
+datasets
+
+# 训练与开发资产：scripts/tests/docs 仅开发期使用
+# （调试台脚本任务依赖 scripts/，生产镜像默认关闭调试台，故不入镜像）
+yolo26*.pt
+scripts
+tests
+docs
+
+# 部署与文档文件本身不需要进镜像
+docker-compose.yml
+Dockerfile
+.dockerignore
+README.md
+requirements-dev.txt
+requirements-train.txt

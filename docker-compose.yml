@@ -1,0 +1,43 @@
+# 行李箱部件识别服务 · 生产编排（单机单实例）
+#
+# 前置：模型产物不入库——把训练/导出得到的 models/<版本>/weights/model.onnx 与
+#       models/<版本>/meta.json 放到宿主机 models/ 下（目录结构与仓库一致）。
+# 用法：
+#   cp .env.example .env            # 按需修改；compose 启动时整份注入进程环境变量
+#   docker compose up -d --build    # 国内网络：--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+#   curl http://127.0.0.1:8000/api/v1/health
+#
+# 生产建议（README「部署要点」）：
+# - .env 设 SUITCASE_BACKEND=onnx；SUITCASE_DEBUG_PAGE_ENABLED=false（镜像已兜底 false，
+#   经 env_file 注入的值优先级更高，可覆盖）；SUITCASE_BATCH_URL_ALLOW_PRIVATE_IP=false
+#   （批量引用内网对象存储才开 true）；SUITCASE_BATCH_LOCAL_DIR 保持留空
+# - 接口无鉴权（设计文档 7.2）：置于内网 / 网关之后；前面挂 nginx 时把端口映射改成
+#   127.0.0.1:8000:8000，仅对反向代理开放
+# - 批量任务状态存进程内存：保持单实例，不要手动 scale；多实例需先引入 Redis 等
+#   共享存储（设计文档 7.4 任务队列阶段）
+
+services:
+  suitcase-api:
+    build:
+      context: .
+    image: suitcase-api:latest
+    container_name: suitcase-api
+    restart: unless-stopped
+    ports:
+      # 前置 nginx 时建议改 127.0.0.1:8000:8000（只对本机反向代理开放）
+      - "8000:8000"
+    env_file:
+      # compose >= 2.24 支持可选 env_file：文件不存在时仅用镜像默认值
+      # （无权重时 auto 后端回退 mock，服务仍可启动）
+      - path: .env
+        required: false
+    volumes:
+      # 权重只读挂载：换模型替换宿主机 models/<版本>/ 文件后 docker compose restart
+      - ./models:/app/models:ro
+      # 运行期产物（批量任务状态 data/batch_jobs、难例库 data/hard_examples）持久化
+      - suitcase-data:/app/data
+    # 健康检查沿用 Dockerfile HEALTHCHECK（/api/v1/health），无需重复定义
+
+# 命名卷：随 docker compose down 保留（加 -v 才删除）；换模型不影响此卷
+volumes:
+  suitcase-data:

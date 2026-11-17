@@ -356,6 +356,46 @@ PARTIAL_SUCCESS、request_id 透传与任务审计关联、并发 429、状态�
 检测器缓存命中、脚本任务启动/日志 cursor/停止进程树/并发上限、
 仅本机访问限制）。
 
+## Docker 部署（生产推荐）
+
+仓库根目录提供三件套：`Dockerfile`（CPU + ONNX 生产镜像）、`.dockerignore`、
+`docker-compose.yml`（单机单实例编排）。
+
+镜像设计约束（与下方「部署要点」一致）：
+
+- 只打包推理运行所需（`app/` + `configs/`）：训练脚本、数据集、权重不入镜像，
+  权重在运行时以只读卷挂载——先把 `models/<版本>/weights/model.onnx` 与
+  `models/<版本>/meta.json` 放到宿主机 `models/` 下；
+- **单 worker 硬约束**：批量任务状态存进程内存，镜像固定 `--workers 1`，
+  多实例需先引入共享存储；
+- 调试台在镜像层默认关闭（`SUITCASE_DEBUG_PAGE_ENABLED=false`）：镜像 ENV 属
+  进程环境变量、优先级高于挂载的 `.env` 文件，确需开启用 compose
+  `environment:` 覆盖；
+- onnxruntime 依赖的 `libgomp1` 已在镜像内安装；国内网络构建时换 pip 源：
+  `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`。
+
+```bash
+# 1. 准备配置与模型
+cp .env.example .env      # 按需修改；compose 启动时整份注入进程环境变量
+
+# 2. 构建并启动
+docker compose up -d --build
+
+# 3. 验证
+curl http://127.0.0.1:8000/api/v1/health
+curl http://127.0.0.1:8000/api/v1/model/info
+
+# 4. 日志与停止
+docker compose logs -f suitcase-api
+docker compose down       # 加 -v 会连命名卷一起删（批量任务状态/难例库）
+```
+
+`docker-compose.yml` 关键配置：`models/` 只读挂载、`data/` 用命名卷
+`suitcase-data` 持久化（批量任务状态与难例库）、`.env` 可选注入
+（compose >= 2.24，不存在则用镜像默认值，无权重时回退 mock）、健康检查走
+`/api/v1/health`。换模型：替换宿主机 `models/<版本>/` 文件后
+`docker compose restart`（检测器在启动时加载并预热，auto 后端按 mtime 取最新）。
+
 ## 部署要点（对应设计文档第 8 节）
 
 - 开发/基线：NVIDIA GPU + PyTorch（`SUITCASE_BACKEND=ultralytics`）
