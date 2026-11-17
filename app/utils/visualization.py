@@ -52,8 +52,8 @@ def draw_detections(
 
         label = f"{item.class_name} {item.confidence:.2f}"
         # 量取文本尺寸画同色底块，保证标签在任意背景上可读
-        l, t, r, b = draw.textbbox((0, 0), label, font=font)
-        tw, th = r - l, b - t
+        left, top, right, bottom = draw.textbbox((0, 0), label, font=font)
+        tw, th = right - left, bottom - top
         ty = y1 - th - 2 * line_w  # 标签默认贴框上方，间隙 2 倍线宽
         if ty < 0:
             ty = y2  # 顶部放不下时放到框内底部

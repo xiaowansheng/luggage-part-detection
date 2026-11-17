@@ -16,8 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # 把根目录插到 sys.path 最前，脚本才能直接 import app.* 与本目录模块
 sys.path.insert(0, str(ROOT))
 
-# 转发 meta 读写工具：各脚本统一从 common 导入；本文件未直接使用这三个名字（F401 已知基线）
-from app.utils.model_meta import load_meta, save_meta, version_dir  # noqa: E402
+# 转发 meta 读写工具：各脚本统一从 common 导入；本文件未直接使用这三个名字，
+# F401 是转发的固有形态故显式豁免（E402：sys.path 注入须先于 app.* 导入）
+from app.utils.model_meta import load_meta, save_meta, version_dir  # noqa: E402, F401
 
 # 支持的图片扩展名（比较时统一转小写）；数据划分时用它识别待划分图片
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
