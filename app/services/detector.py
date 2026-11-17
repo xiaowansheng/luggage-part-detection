@@ -771,6 +771,35 @@ def _maybe_wrap_two_stage(
     return detector
 
 
+def warmup_detector(detector: BaseDetector, runs: int = 2) -> list[float]:
+    """启动期预热：用纯色 dummy 图完整跑 detect()，把「首次推理慢」挪到服务启动期。
+
+    为什么会话建好后首次推理仍慢：InferenceSession 构造只完成图加载与优化，
+    ORT 首次 session.run 还要付出一次性成本——内存竞技场（arena）按需扩容、
+    算子内核选择/缓存、线程池 spin-up；.pt 后端的 torch 首跑同理。表现为
+    服务启动后的第一个请求显著慢于后续请求。走 detect() 整链路预热（而非裸
+    session.run），可同时覆盖 letterbox 等预处理路径；两阶段包装器共用同一
+    内层会话，一阶段预热即付清二阶段 session.run 的一次性成本（纯灰图通常
+    检不出主体、不进裁剪分支——该分支只有廉价的 PIL 裁剪与同一 letterbox
+    路径，无额外首跑开销）。
+
+    dummy 图内容不影响预热效果：letterbox 会把任意输入缩放到模型固定输入尺寸
+    （ONNX 静态 imgsz），张量形状恒定，首跑要初始化的内存/内核路径完全一致。
+
+    返回每次 run 的耗时毫秒数（detect 内部口径，仅模型推理）；调用方需兜底
+    异常（预热失败记日志即可，不阻断服务启动）。
+    """
+    size = int(detector.settings.inference_image_size)
+    # 填充色取 114 灰（YOLO letterbox 惯例填充色），与真实推理输入分布相近
+    dummy = Image.new("RGB", (size, size), (114, 114, 114))
+    durations: list[float] = []
+    # max(1, runs)：铉到至少 1 次，防误传 0/负数返回空列表造成「已预热」假象
+    for _ in range(max(1, runs)):
+        _, ms = detector.detect(dummy)
+        durations.append(ms)
+    return durations
+
+
 def run_inference(
     detector: BaseDetector,
     image_bytes: bytes,

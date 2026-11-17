@@ -64,7 +64,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app_: FastAPI):
-        """启动/关闭生命周期：启动时挂起批量任务清理循环；关闭时取消循环并结束调试台拉起的子进程。"""
+        """启动/关闭生命周期：启动时预热推理并挂起批量任务清理循环；关闭时取消循环并结束调试台拉起的子进程。"""
+        # 启动期推理预热：首个真实请求不再承担 ORT/torch 首跑的初始化成本。
+        # uvicorn 生命周期结束前不受理请求，同步阻塞在此换取首请求零预热开销；
+        # 多 worker 部署时每个 worker 各自预热一次。失败只告警不阻断启动。
+        if settings.warmup_enabled:
+            try:
+                durations = detector_service.warmup_detector(detector)
+                logger.info(
+                    "推理预热完成（%d 次 dummy 推理，%s ms，首次/稳态）",
+                    len(durations),
+                    "/".join(f"{d:.0f}" for d in durations),
+                )
+            except Exception:
+                logger.warning("推理预热失败，服务照常启动（首个请求会略慢）", exc_info=True)
         # 周期清理过期批量任务（默认每小时一次）：不再依赖新请求触发，
         # 长期无提交时过期任务也能正常回收
         purge_task = asyncio.create_task(_batch_purge_loop(app_))

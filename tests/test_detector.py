@@ -18,6 +18,7 @@ from app.services.detector import (
     nms_numpy,
     run_inference,
     same_class_nms,
+    warmup_detector,
 )
 from app.utils.classes import load_class_catalog
 from tests.conftest import make_suitcase_image
@@ -635,3 +636,20 @@ class TestTwoStageDetector:
             assert 0 <= x1 < x2 <= 640 and 0 <= y1 < y2 <= 480
             if det["class_name"] not in stage1:  # 二阶段输出必须落在某个裁剪区内
                 assert det["class_name"] in stage2
+
+
+class TestWarmupDetector:
+    """启动期预热的契约：整链路可跑通、逐次返回耗时；包装器/后端无感知。"""
+
+    def test_mock_warmup_returns_durations(self, mock_detector):
+        """mock 后端预热：返回 runs 条非负耗时（detect 内部口径），不抛异常。"""
+        durations = warmup_detector(mock_detector, runs=3)
+        assert len(durations) == 3
+        assert all(d >= 0.0 for d in durations)
+
+    def test_warmup_through_two_stage_wrapper(self, catalog):
+        """预热走的是 detect() 整链路，两阶段包装器也应被整体跑通。"""
+        settings = Settings(backend="mock", two_stage=True)
+        detector = create_detector(settings, catalog)
+        assert detector.backend == "two-stage(mock)"
+        assert len(warmup_detector(detector, runs=1)) == 1

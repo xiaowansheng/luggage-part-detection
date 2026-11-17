@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     inference_image_size: int = 1280
     # 同时执行推理的图片数上限（设计文档 V1.2 7.4：全局信号量，GPU 建议 1~2）
     inference_concurrency: int = 2
+    # 启动期推理预热（默认开）：dummy 图完整跑几次 detect，把 ORT/torch 首跑的
+    # 一次性成本（arena 扩容、内核选择、线程池启动）从第一个请求挪到服务启动期。
+    # 预热次数固定 2 次（首次付初始化、第二次近似稳态供日志对照），无部署级
+    # 调参需求，故不另设 warmup_runs 配置项
+    warmup_enabled: bool = True
     # 部件-箱体几何关联（设计文档 V1.2 4.5：第二版能力，规则先行实现，默认关闭）
     associate: bool = False
     # 两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦——一阶段大目标、二阶段裁剪小目标，默认关闭）

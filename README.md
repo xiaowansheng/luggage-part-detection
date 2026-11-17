@@ -242,6 +242,7 @@ cp .env.example .env       # Windows cmd: copy .env.example .env
 | `SUITCASE_IOU_THRESHOLD` | `0.7` | NMS IoU 阈值 |
 | `SUITCASE_INFERENCE_IMAGE_SIZE` | `1280` | 推理分辨率（V1.2 4.4：1280 起步） |
 | `SUITCASE_INFERENCE_CONCURRENCY` | `2` | 同时推理图片数上限（V1.2 7.4 信号量，GPU 建议 1~2） |
+| `SUITCASE_WARMUP_ENABLED` | `true` | 启动期推理预热（dummy 图跑 2 次完整 detect），把 ORT/torch 首跑一次性成本挪到启动期，首请求不再显著偏慢；关闭后首请求会慢 |
 | `SUITCASE_ASSOCIATE` | `false` | 部件-箱体几何关联（V1.2 4.5，默认关闭=第一版语义） |
 | `SUITCASE_TWO_STAGE` | `false` | 两阶段裁剪检测（V1.3 4.4：一阶段大目标、二阶段按箱体裁剪放大检小目标，职责解耦） |
 | `SUITCASE_CROP_PAD_RATIO` | `0.15` | 两阶段裁剪时主体框外扩比例（V1.3 4.4：10%~20%） |
