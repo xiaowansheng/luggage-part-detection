@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import sys
+import time
+import types
 
 import numpy as np
 import pytest
@@ -13,6 +16,7 @@ from app.services.detector import (
     MockDetector,
     RawDetection,
     TwoStageDetector,
+    UltralyticsDetector,
     create_detector,
     multiclass_nms,
     nms_numpy,
@@ -321,6 +325,123 @@ class TestOnnxPostprocess:
         assert detections[1].confidence == pytest.approx(0.85)
         confs = [d.confidence for d in detections]
         assert confs == sorted(confs, reverse=True)
+
+
+# ---------------------------------------------------------------------------
+# Ultralytics 后端替身：不依赖真实 ultralytics/torch，只实现 detect() 用到的访问路径
+# ---------------------------------------------------------------------------
+
+
+class _FakeScalar:
+    """标量张量替身：只实现 box.cls.item() / box.conf.item() 访问路径。"""
+
+    def __init__(self, value: float):
+        self._value = value
+
+    def item(self) -> float:
+        return self._value
+
+
+class _FakeRow:
+    """行张量替身：只实现 box.xyxy[0].tolist() 访问路径。"""
+
+    def __init__(self, values: list[float]):
+        self._values = values
+
+    def tolist(self) -> list[float]:
+        return list(self._values)
+
+
+class _FakeBox:
+    """单个检测框替身：cls/conf 为标量替身，xyxy 为单行列表（真 tensor 形状是 (1,4)）。"""
+
+    def __init__(self, cls_id: int, conf: float, xyxy: list[float]):
+        self.cls = _FakeScalar(cls_id)
+        self.conf = _FakeScalar(conf)
+        self.xyxy = [_FakeRow(xyxy)]
+
+
+class _FakeResults:
+    """predict() 返回的 Results 替身：boxes 可迭代，speed 可为 dict / None。"""
+
+    def __init__(self, boxes: list[_FakeBox], speed):
+        self.boxes = boxes
+        self.speed = speed
+
+
+def _install_fake_yolo(monkeypatch, *, speed=None, results=None) -> None:
+    """把伪 ultralytics 模块注入 sys.modules（detect() 内延迟 from ultralytics import YOLO）。
+
+    speed：Results.speed 的值（dict=库内分段计时；None=无有效速度数据的兼容场景）；
+    results：predict() 的返回值，None 时返回带两个标准检测框的单元素列表。
+    """
+
+    class _FakeYOLO:
+        def __init__(self, weights: str):
+            self.names = {0: "suitcase_body", 1: "suitcase_wheel"}
+
+        def predict(self, *, source, imgsz, conf, iou, device, verbose):
+            time.sleep(0.02)  # 壁钟回退路径可测：predict 全程至少 ~20ms，与 speed 值拉开量级
+            if results is not None:
+                return results
+            boxes = [
+                _FakeBox(0, 0.9, [10.0, 20.0, 300.0, 400.0]),
+                _FakeBox(1, 0.5, [30.0, 350.0, 60.0, 390.0]),
+            ]
+            return [_FakeResults(boxes, speed)]
+
+    fake_module = types.ModuleType("ultralytics")
+    fake_module.YOLO = _FakeYOLO
+    monkeypatch.setitem(sys.modules, "ultralytics", fake_module)
+
+
+class TestUltralyticsDetector:
+    """Ultralytics 后端：推理耗时口径（库内前向分段计时优先、壁钟兑底）与类别映射。"""
+
+    def _make_detector(self, tmp_path, catalog) -> UltralyticsDetector:
+        """构造指向临时 .pt 的 UltralyticsDetector（权重内容无关，替身 YOLO 不读文件）。"""
+        weights = tmp_path / "v1" / "weights" / "best.pt"
+        weights.parent.mkdir(parents=True)
+        weights.write_bytes(b"fake-pt")
+        settings = Settings(backend="ultralytics", model_path=str(weights))
+        return UltralyticsDetector(weights, catalog, settings)
+
+    def test_inference_time_uses_library_speed(self, monkeypatch, tmp_path, catalog):
+        """speed["inference"] 可用时直接采用：耗时等于库内前向分段计时（纯前向口径，不含等锁/预处理）。"""
+        _install_fake_yolo(
+            monkeypatch, speed={"preprocess": 3.0, "inference": 12.5, "postprocess": 4.0}
+        )
+        detector = self._make_detector(tmp_path, catalog)
+        detections, ms = detector.detect(Image.new("RGB", (64, 64)))
+        assert ms == pytest.approx(12.5)
+        assert [(d.class_id, d.confidence) for d in detections] == [
+            (catalog.by_name("suitcase_body").id, pytest.approx(0.9)),
+            (catalog.by_name("suitcase_wheel").id, pytest.approx(0.5)),
+        ]
+        assert detections[0].bbox == (10.0, 20.0, 300.0, 400.0)
+
+    @pytest.mark.parametrize(
+        "speed",
+        [{}, {"preprocess": 1.0}, {"inference": 0.0}, None],
+        ids=["empty-dict", "missing-key", "zero-value", "none-value"],
+    )
+    def test_inference_time_falls_back_to_wall_clock(
+        self, monkeypatch, tmp_path, catalog, speed
+    ):
+        """speed 缺失/无 inference 键/非正值/None：回退 predict() 全程壁钟时间（≥ 20ms）。"""
+        _install_fake_yolo(monkeypatch, speed=speed)
+        detector = self._make_detector(tmp_path, catalog)
+        detections, ms = detector.detect(Image.new("RGB", (64, 64)))
+        assert ms >= 15.0  # 替身 sleep 20ms（留调度余量）；speed 路径只可能返回 12.5 一类小值
+        assert len(detections) == 2
+
+    def test_empty_results_wall_clock(self, monkeypatch, tmp_path, catalog):
+        """predict() 返回空列表：无检测、耗时走壁钟兑底（恒为正）。"""
+        _install_fake_yolo(monkeypatch, results=[])
+        detector = self._make_detector(tmp_path, catalog)
+        detections, ms = detector.detect(Image.new("RGB", (64, 64)))
+        assert detections == []
+        assert ms > 0
 
 
 class TestRunInference:

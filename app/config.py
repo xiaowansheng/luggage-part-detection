@@ -46,7 +46,10 @@ class Settings(BaseSettings):
     iou_threshold: float = 0.7
     # 推理分辨率默认 1,280 起步（设计文档 V1.2 4.4/11）
     inference_image_size: int = 1280
-    # 同时执行推理的图片数上限（设计文档 V1.2 7.4：全局信号量，GPU 建议 1~2）
+    # 同时执行推理的图片数上限（设计文档 V1.2 7.4：全局信号量，GPU 建议 1~2）。
+    # 注意：ultralytics 后端的 YOLO predictor 内部自带线程锁，并发请求在库内
+    # 串行执行（正确性无损，吞吐不随该值提升）；真并行只发生在 ONNX 后端
+    # （session.run 线程安全）与解码/落盘等流水线阶段
     inference_concurrency: int = 2
     # 启动期推理预热（默认开）：dummy 图完整跑几次 detect，把 ORT/torch 首跑的
     # 一次性成本（arena 扩容、内核选择、线程池启动）从第一个请求挪到服务启动期。

@@ -32,9 +32,14 @@ class DetectData(BaseModel):
     image_height: int  # 原图高（像素）
     model_version: str  # 模型版本号（models/<版本>/ 目录名或 meta.json，配置可覆盖）
     detections: list[Detection]  # 检测框列表（按置信度降序）
-    inference_time_ms: float = Field(description="纯模型推理耗时（毫秒）")
+    inference_time_ms: float = Field(
+        description="纯模型推理耗时（毫秒）：仅模型前向，不含预处理与后处理（各后端口径一致）"
+    )
     total_time_ms: float = Field(
-        description="服务端整段处理耗时（毫秒）：校验、解码、预处理、推理、后处理与结果构建"
+        description=(
+            "服务端处理耗时（毫秒）：校验、解码、预处理、推理、后处理、结果构建"
+            "与可视化（如请求）；不含请求体读取/Base64 解码、响应校验与序列化、难例落盘"
+        )
     )
     warnings: list[str] = Field(default_factory=list, description="输入规格类告警（非错误）")
     visualization_base64: Optional[str] = Field(

@@ -58,7 +58,7 @@ class BaseDetector(ABC):
 
     @abstractmethod
     def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
-        """返回（检测结果列表, 纯推理耗时毫秒）。"""
+        """返回（检测结果列表, 纯推理耗时毫秒）：仅模型前向口径，各后端保持一致、可横向比较。"""
 
     def info(self) -> dict:
         """模型元数据快照（/model/info 数据源）：版本、后端、设备、推理尺寸、阈值与类别表。"""
@@ -219,8 +219,12 @@ class UltralyticsDetector(BaseDetector):
     def detect(self, image: Image.Image) -> tuple[list[RawDetection], float]:
         """库托管推理：predict() 内部完成 letterbox/NMS，直接输出原图像素坐标。
 
-        耗时口径是 predict() 全程（含库内预处理与 NMS），比 ONNX 后端只计
-        session.run 的口径宽，对比两后端延迟时需留意。
+        耗时口径：优先取库内分段计时 results[0].speed["inference"]——只覆盖模型
+        前向，与 ONNX 后端只计 session.run 的口径对齐、可横向比较；该分段由
+        ops.Profile 计时，出表在 CUDA 设备下自动 synchronize，且在 predictor
+        内部锁内起表（并发等锁时间不计入）。库未提供分段计时（结果为空、
+        speed 缺失或非正值等兼容场景）时，回退 predict() 全程壁钟时间——口径
+        偏宽（含 letterbox、NMS 与 source 构建），仅作兜底而非常态。
         """
         t0 = time.perf_counter()
         results = self.model.predict(
@@ -248,6 +252,13 @@ class UltralyticsDetector(BaseDetector):
                     bbox=(x1, y1, x2, y2),
                 )
             )
+        # 纯前向耗时：ultralytics 在 predict 流程内以 ops.Profile 分段计时
+        # （preprocess / inference / postprocess，毫秒），取 inference 段与字段
+        # 「纯模型推理」的语义对齐；缺失或非正值（0/负数）时回退壁钟全程
+        speed = getattr(results[0], "speed", None)
+        infer_ms = speed.get("inference") if isinstance(speed, dict) else None
+        if isinstance(infer_ms, (int, float)) and infer_ms > 0:
+            return detections, float(infer_ms)
         return detections, elapsed_ms
 
 

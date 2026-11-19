@@ -46,9 +46,12 @@ def run_inference(
 ) -> dict:
     """单图完整流水线：校验 -> 预处理+推理+后处理 -> 结构化结果（设计文档 7.3）。
 
-    耗时口径：inference_time_ms 仅模型推理；total_time_ms 为服务端整段处理
-    （校验、解码、预处理、推理、后处理与结果构建），对应设计文档 7.2 的
-    端到端延迟口径（网络传输与序列化需在客户端/网关侧另测）。
+    耗时口径：inference_time_ms 仅模型前向（ONNX 只计 session.run，Ultralytics
+    取库内前向分段计时，两后端可横向比较）；total_time_ms 为服务端处理段耗时
+    （校验、解码、预处理、推理、后处理、结果构建与可视化），对应设计文档 7.2
+    的延迟口径——请求体读取/Base64 解码与响应校验序列化不计入（网络传输与
+    序列化需在客户端/网关侧另测），难例落盘为旁路亦不计入（V1.2 5.5）；因此
+    visualize=true/false 的 total_time_ms 不可直接对比（可视化含绘制与 PNG 编码）。
     """
     t_total = time.perf_counter()
     catalog, settings = detector.catalog, detector.settings
