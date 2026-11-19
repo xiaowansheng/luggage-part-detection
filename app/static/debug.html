@@ -462,7 +462,7 @@
           </div>
           <div class="field">
             <div class="field-label"><span>推理分辨率 imgsz</span></div>
-            <select id="imgsz">
+            <select id="imgsz" title="仅对无 meta 的 .pt 与动态导出的 ONNX 生效；meta.json 或静态形状优先时按实际值推理（结果页会标注）">
               <option value="">跟随服务配置</option>
               <option value="640">640</option>
               <option value="960">960</option>
@@ -1545,7 +1545,7 @@ function renderDetectorKv(det, cache) {
     ["版本", det.model_version],
     ["权重", det.model_file || "未加载（mock）"],
     ["设备", det.device],
-    ["imgsz", det.imgsz],
+    ["imgsz", det.imgsz_override_ineffective ? `${det.imgsz}（覆盖未生效：meta / 静态形状优先）` : det.imgsz],
     ["conf / iou", `${fmt(det.conf_threshold)} / ${fmt(det.iou_threshold)}`],
     ["两阶段", det.two_stage ? `开（外扩 ${fmt(det.crop_pad_ratio)}）` : "关"],
     ["缓存", `${det.cache_hit ? "命中" : "新建"} · 加载 ${det.load_time_ms} ms · 预热 ${det.warmup_ms && det.warmup_ms.length ? `${det.warmup_ms.join("/")} ms` : "—"} · 队列 ${cache ? `${cache.size}/${cache.capacity}` : "—"}`],

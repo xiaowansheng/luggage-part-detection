@@ -19,6 +19,7 @@ from app.services.debug_jobs import (
     STATUS_SUCCEEDED,
     DebugJobManager,
 )
+from app.services.detector import MockDetector
 from tests.conftest import build_client, make_suitcase_image
 
 
@@ -322,6 +323,38 @@ class TestDebugInfer:
 
         assert body["result"]["detections"]  # 推理照常出结果
         assert body["detector"]["warmup_ms"] == []  # 预热失败时 meta 为空列表
+
+    def test_imgsz_override_effective_no_flag(self, debug_client):
+        """覆盖生效（mock 后端 imgsz 取配置）时不标注：imgsz 回显 640 且无 ineffective 标记。"""
+        client, _, _ = debug_client
+        files = {"file": ("a.jpg", make_suitcase_image(), "image/jpeg")}
+        body = client.post(
+            "/api/v1/debug/infer", files=files, data={"imgsz": "640"}
+        ).json()["data"]
+        assert body["detector"]["imgsz"] == 640
+        assert "imgsz_override_ineffective" not in body["detector"]
+
+    def test_imgsz_override_ineffective_flag(self, monkeypatch):
+        """imgsz 由权重事实决定（meta/静态形状优先）时如实标注覆盖未生效，不静默忽略。"""
+        from app.utils.classes import load_class_catalog
+
+        class _FixedImgszDetector(MockDetector):
+            """模拟「imgsz 由权重事实决定」的后端：忽略配置值，固定 1280（同 meta.json 优先）。"""
+
+            def __init__(self, catalog, settings):
+                super().__init__(catalog, settings)
+                self._imgsz = 1280
+
+        monkeypatch.setattr(
+            debug_infer, "create_detector", lambda s, c: _FixedImgszDetector(c, s)
+        )
+        catalog = load_class_catalog("configs/classes.yaml")
+        cache = debug_infer.DebugDetectorCache(Settings(backend="mock"), catalog)
+        payload = cache.infer(
+            make_suitcase_image(), debug_infer.DetectorOverrides(imgsz=640)
+        )
+        assert payload["detector"]["imgsz"] == 1280  # 实际推理分辨率不受覆盖影响
+        assert payload["detector"]["imgsz_override_ineffective"] is True  # 且如实标注
 
     def test_dataset_source(self, debug_client):
         """dataset_path 引用数据集图片：source 标记 kind=dataset，推理正常出框（第二种图片来源）。"""

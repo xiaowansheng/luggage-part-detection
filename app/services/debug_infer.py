@@ -203,6 +203,11 @@ class DebugDetectorCache:
             ``detections_by_class`` 按类名计数、``cache`` 当前缓存占用。
         """
         detector, meta = self.get(overrides)
+        # imgsz 覆盖生效性如实告知：ultralytics 后端 meta.json 的 imgsz 优先、
+        # ONNX 静态形状优先，两种情况下覆盖不会改变实际推理分辨率（请求值仅存
+        # 在于配置里）；标注出来而不是静默忽略，避免误以为扫参已生效
+        if overrides.imgsz is not None and overrides.imgsz != detector.imgsz:
+            meta = {**meta, "imgsz_override_ineffective": True}
         result = run_inference(
             detector, image_bytes, request_id=request_id, visualize=visualize
         )

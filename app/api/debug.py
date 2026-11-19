@@ -281,6 +281,11 @@ async def debug_infer(
     DebugDetectorCache（按参数签名缓存检测器实例，最多 3 份 LRU），不写难例库、
     不复用全局推理信号量——任何覆盖都不会串到 app.state.detector 主检测器。
     图片为空 400、超上限 413；检测器加载失败 422。
+
+    已知限制（本机开发工具，接受）：multipart 表单由 FastAPI 在进入本函数前解析，
+    Starlette 对文件分片落盘无大小上限，chunked 上传会先整体写入临时盘——与
+    业务单图接口不同，这里无法在读体阶段拦截；调试台仅本机访问且非生产链路，
+    不为此加中间件。
     """
     settings = request.app.state.settings
 
