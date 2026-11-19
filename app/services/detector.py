@@ -350,6 +350,19 @@ class OnnxDetector(BaseDetector):
             else ["CPUExecutionProvider"]
         )
         self.session = ort.InferenceSession(str(weights), providers=providers)
+        # CUDA EP 静默回退对账：ORT 在 CUDA EP 不可用时不会抛错，只往 stderr 告警
+        # 后自动落到 CPUExecutionProvider；此时 torch 探测出的 "cuda" 已不成立，
+        # 继续按 cuda 上报会误导 /model/info、/health 与部署排障——按实际
+        # providers 修正设备名，保证「上报设备 = 实际执行设备」
+        if self._device.startswith("cuda"):
+            active = self.session.get_providers()
+            if "CUDAExecutionProvider" not in active:
+                logger.warning(
+                    "请求 device=%s 但 onnxruntime 无可用 CUDAExecutionProvider"
+                    "（实际 providers=%s），已回退 CPU 执行",
+                    self._device, active,
+                )
+                self._device = "cpu"
         self.input_name = self.session.get_inputs()[0].name
         input_shape = self.session.get_inputs()[0].shape  # e.g. ['batch',3,1280,1280]
         # 动态导出时 H/W 是符号维度取不到 int，回退 meta.json / 全局配置

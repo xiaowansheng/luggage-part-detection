@@ -201,6 +201,19 @@ class TestOnnxPostprocess:
         assert [round(v, 1) for v in d0.bbox] == [54.0, 38.0, 74.0, 58.0]
         assert catalog.names[1] in by_name
 
+    def test_cuda_ep_fallback_reports_cpu(self, tmp_path, catalog):
+        """请求 device=cuda 但 ORT 无可用 CUDA EP 时设备名按实际回退 cpu：
+        上报设备必须等于实际执行设备，否则 /model/info 与排障日志会误导。"""
+        from app.services.detector import OnnxDetector
+
+        weights = self._make_fake_onnx(tmp_path)
+        settings = Settings(backend="onnx", device="cuda")
+        detector = OnnxDetector(weights, catalog, settings)
+        # 无 GPU 环境（CI/本机）应回退 cpu；真有 CUDA EP 的机器保持 cuda——
+        # 两种情况下「上报值 = 实际 providers」都必须成立
+        has_cuda = "CUDAExecutionProvider" in detector.session.get_providers()
+        assert detector.device_name == ("cuda" if has_cuda else "cpu")
+
     def test_channel_mapping_from_meta(self, tmp_path, catalog):
         """meta.json 记录训练侧类别表时，通道按名称映射而非序号对齐。
 
