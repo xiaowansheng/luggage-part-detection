@@ -1548,7 +1548,7 @@ function renderDetectorKv(det, cache) {
     ["imgsz", det.imgsz],
     ["conf / iou", `${fmt(det.conf_threshold)} / ${fmt(det.iou_threshold)}`],
     ["两阶段", det.two_stage ? `开（外扩 ${fmt(det.crop_pad_ratio)}）` : "关"],
-    ["缓存", `${det.cache_hit ? "命中" : "新建"} · 加载 ${det.load_time_ms} ms · 队列 ${cache ? `${cache.size}/${cache.capacity}` : "—"}`],
+    ["缓存", `${det.cache_hit ? "命中" : "新建"} · 加载 ${det.load_time_ms} ms · 预热 ${det.warmup_ms && det.warmup_ms.length ? `${det.warmup_ms.join("/")} ms` : "—"} · 队列 ${cache ? `${cache.size}/${cache.capacity}` : "—"}`],
   ].map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(String(v))}</dd>`).join("");
 }
 

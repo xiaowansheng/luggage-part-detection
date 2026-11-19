@@ -13,6 +13,7 @@ import pytest
 
 from app.config import Settings
 from app.schemas.debug import DebugTaskRequest
+from app.services import debug_infer
 from app.services.debug_jobs import (
     STATUS_CANCELLED,
     STATUS_SUCCEEDED,
@@ -288,6 +289,39 @@ class TestDebugInfer:
 
         cleared = client.post("/api/v1/debug/detectors/reload").json()["data"]
         assert cleared["cleared"] == 1
+
+    def test_cache_miss_warms_up_detector(self, debug_client, monkeypatch):
+        """缓存未命中构造新检测器后立即预热，命中不重复预热：首跑初始化成本留在构造期，不污染推理均值。"""
+        client, _, _ = debug_client
+        calls = []
+        real_warmup = debug_infer.warmup_detector
+
+        def _spy(detector, runs=2):
+            calls.append(detector)
+            return real_warmup(detector, runs)
+
+        monkeypatch.setattr(debug_infer, "warmup_detector", _spy)
+        files = {"file": ("a.jpg", make_suitcase_image(), "image/jpeg")}
+        first = client.post("/api/v1/debug/infer", files=files).json()["data"]
+        second = client.post("/api/v1/debug/infer", files=files).json()["data"]
+
+        assert len(calls) == 1  # 仅构造期预热一次；缓存命中不重复预热
+        assert len(first["detector"]["warmup_ms"]) == 2  # 默认 2 次 dummy 推理，计入 meta
+        assert second["detector"]["cache_hit"] is True
+
+    def test_warmup_failure_does_not_block_inference(self, debug_client, monkeypatch):
+        """预热抛异常：只告警不阻断，推理请求照常成功（与服务启动预热同一兑底策略）。"""
+        client, _, _ = debug_client
+
+        def _boom(detector, runs=2):
+            raise RuntimeError("warmup failed")
+
+        monkeypatch.setattr(debug_infer, "warmup_detector", _boom)
+        files = {"file": ("a.jpg", make_suitcase_image(), "image/jpeg")}
+        body = client.post("/api/v1/debug/infer", files=files).json()["data"]
+
+        assert body["result"]["detections"]  # 推理照常出结果
+        assert body["detector"]["warmup_ms"] == []  # 预热失败时 meta 为空列表
 
     def test_dataset_source(self, debug_client):
         """dataset_path 引用数据集图片：source 标记 kind=dataset，推理正常出框（第二种图片来源）。"""

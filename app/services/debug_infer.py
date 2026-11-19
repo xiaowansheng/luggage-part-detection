@@ -5,14 +5,19 @@
 按「参数签名」缓存——同参数复用已加载的权重（模型加载成本高，ONNX/PyTorch
 都在百毫秒到秒级），最多保留 ``DEBUG_DETECTOR_CACHE_SIZE`` 份，超出按 LRU 淘汰。
 
-调试推理有两处刻意与业务链路不同：
+调试推理有三处刻意与业务链路不同的地方：
 
 - 不写难例库（``hard_example_capture=False``）：调阈值扫参时会批量产生「边缘
   置信度」样本，写进难例库等于污染回流数据；
-- 不复用全局推理信号量：调试是单人在本地按需触发，与线上并发防护分开计数。
+- 不复用全局推理信号量：调试是单人在本地按需触发，与线上并发防护分开计数；
+- 构造后立即预热（warmup_detector）：新参数组合的首跑初始化成本（ORT 竞技场
+  扩容、torch 首跑、ultralytics predictor 构建）计入构造期而非首次试跑，
+  页面上的推理均值不被首跑污染（响应 meta 的 load_time_ms / warmup_ms 可区分
+  构造期与试跑期耗时）。
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import OrderedDict
@@ -22,8 +27,10 @@ from pathlib import Path
 from app import errors
 from app.config import ROOT, Settings
 from app.services.detector import BaseDetector, create_detector, resolve_model_weights
-from app.services.pipeline import run_inference
+from app.services.pipeline import run_inference, warmup_detector
 from app.utils.classes import ClassCatalog
+
+logger = logging.getLogger(__name__)
 
 # 调试检测器缓存上限（份）：调参常见组合就几种，3 份够用且显存/内存可控
 DEBUG_DETECTOR_CACHE_SIZE = 3
@@ -125,6 +132,19 @@ class DebugDetectorCache:
                 ) from exc
             load_ms = round((time.perf_counter() - started) * 1000.0, 1)
 
+            # 构造后立即预热（仍在锁内，与权重加载同一临界区）：调试台的核心产出是
+            # 可比较的推理指标，首跑初始化成本必须落在构造期而非首次试跑——否则
+            # 每个新参数组合的第一次推理会把页面上的推理均值拉高一两个数量级。
+            # 失败只告警不抛出：与服务启动预热同一兑底策略，真实异常交给随后
+            # 的推理请求自己暴露（预热失败不代䈤推理一定失败）
+            warmup_ms: list[float] = []
+            try:
+                warmup_ms = [round(d, 1) for d in warmup_detector(detector)]
+            except Exception:
+                logger.warning(
+                    "调试检测器预热失败（不影响使用，首次试跑会偏慢）", exc_info=True
+                )
+
             meta = {
                 "backend": detector.backend,
                 "model_version": detector.model_version,
@@ -137,6 +157,7 @@ class DebugDetectorCache:
                 "crop_pad_ratio": settings.crop_pad_ratio,
                 "associate": settings.associate,
                 "load_time_ms": load_ms,  # 本次加载耗时（毫秒，一位小数），仅首次构造时有意义
+                "warmup_ms": warmup_ms,  # 构造期各次预热 dummy 推理耗时（毫秒，一位小数），仅首次构造时有意义
                 "loaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "cache_hit": False,
             }
