@@ -2,12 +2,16 @@
 （设计文档 7.1、7.2，V1.3 传输方式与状态机）。"""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
 
 import pytest
+from fastapi import Request
 
+from app.api.detect import _read_image_body
+from app.config import Settings
 from app.errors import ApiError
 from tests.conftest import build_client, make_batch_images
 
@@ -15,6 +19,22 @@ from tests.conftest import build_client, make_batch_images
 def _upload_tuple(name: str, data: bytes):
     """单图接口的 multipart 字段名是 file。"""
     return ("file", (name, data, "image/jpeg"))
+
+
+def _bare_request(headers: dict[str, str], body: bytes = b"") -> Request:
+    """构造最小 Request（头部 + 可选 body）：用于直接验证 _read_image_body 的
+    传输层拒绝/放行路径，不经完整 ASGI 应用（receive 必须走构造参数传入）。"""
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/detect",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+    }
+    return Request(scope, receive=receive)
 
 
 def _wait_done(client, job_id: str, timeout: float = 15.0) -> dict:
@@ -279,6 +299,41 @@ class TestContentLengthGuard:
         with pytest.raises(ApiError) as e:
             asyncio.run(_read_upload(upload, settings))
         assert e.value.status_code == 413
+
+    def test_multipart_requires_content_length(self):
+        """multipart 分支的传输层防护：缺 Content-Length / 非法值 / chunked（TE 头）
+        一律在读体之前 400——Starlette 对文件分片落盘无大小上限，chunked 请求体会
+        先整体写入临时盘才轮到有界读取拒绝，必须在进入表单解析前拦下。"""
+        cases = [
+            {"content-type": "multipart/form-data; boundary=x"},  # 缺 Content-Length
+            {"content-type": "multipart/form-data; boundary=x", "content-length": "abc"},  # 非法值
+            {  # 同时携带 TE 与 CL：按 chunked 处理，同样拒绝
+                "content-type": "multipart/form-data; boundary=x",
+                "content-length": "100",
+                "transfer-encoding": "chunked",
+            },
+        ]
+        for headers in cases:
+            with pytest.raises(ApiError) as e:
+                asyncio.run(_read_image_body(_bare_request(headers), Settings()))
+            assert e.value.status_code == 400
+            assert "Content-Length" in e.value.message
+
+    def test_multipart_with_valid_content_length_passes_guard(self):
+        """携带合法 Content-Length 且无 TE 的 multipart 请求通过传输层防护，
+        进入表单解析；此处用「有表单但缺 file 字段」的完整请求体验证落点
+        是缺字段 422 而非传输层 400。"""
+        headers = {
+            "content-type": "multipart/form-data; boundary=x",
+            "content-length": "100",
+        }
+        # 最小合法 multipart：只有一个普通字段 notfile，没有 file 字段
+        body = (
+            b"--x\r\nContent-Disposition: form-data; name=\"notfile\"\r\n\r\nv\r\n--x--\r\n"
+        )
+        with pytest.raises(ApiError) as e:
+            asyncio.run(_read_image_body(_bare_request(headers, body), Settings()))
+        assert e.value.status_code == 422  # 缺 file 字段（非传输层 400）
 
 
 class TestDetectBatch:

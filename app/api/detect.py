@@ -181,6 +181,22 @@ async def _read_image_body(request: Request, settings) -> bytes:
         settings.max_upload_bytes + 2 * 1024 * 1024,
         f"请求体超过大小上限（单图 {settings.max_upload_mb:.0f} MB，含表单开销）",
     )
+    # multipart 分支强制要求合法 Content-Length 且拒绝 chunked 传输：Starlette
+    # 的表单解析器对文件分片落盘没有大小上限（max_part_size 只约束普通字段，
+    # 文件写入 SpooledTemporaryFile 不设限），chunked 请求体会先整体写入临时盘
+    # 才轮到 _read_upload 的有界读取拒绝——磁盘写入已经发生。JSON/批量分支
+    # 走 _read_body_limited 的逐块累计无此问题。HTTP/1.1 下 h11 按 CL 截断
+    # 请求体，谨报小 CL 只会让表单解析失败（422），无法绕过上限；同时携带
+    # Transfer-Encoding 与 CL 时按 chunked 处理，故 transfer-encoding 一律拒绝
+    raw_length = request.headers.get("content-length")
+    try:
+        int(raw_length or "")
+    except ValueError:
+        raw_length = None
+    if raw_length is None or request.headers.get("transfer-encoding"):
+        raise errors.bad_request(
+            "multipart 上传必须携带合法的 Content-Length（不支持 chunked 传输）"
+        )
     form = await request.form()
     upload = form.get("file")
     if not isinstance(upload, UploadFile):
