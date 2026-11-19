@@ -218,9 +218,11 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 `data.detections[]` 字段：`suitcase_id`（部件归属：0 = 未启用关联（默认）；
 -1 = 无法判定，或 `luggage_tray` / `backpack` 等不参与关联的类别；1~N = 箱体编号）、
 `class_id` / `class_name`、`confidence`、`bbox = [x1, y1, x2, y2]`（原图像素坐标）。
-`data` 层级另有 `inference_time_ms`（纯模型推理耗时）与 `total_time_ms`（服务端
-整段处理耗时：校验、解码、预处理、推理、后处理与结果构建，对应设计文档 7.2
-端到端口径；网络传输与序列化需在客户端/网关侧另测）。完整字段见 Swagger 文档。
+`data` 层级另有 `inference_time_ms`（纯模型推理耗时：仅模型前向，不含预处理与
+后处理，ONNX/Ultralytics 后端口径一致）与 `total_time_ms`（服务端处理段耗时：
+校验、解码、预处理、推理、后处理、结果构建与可视化（如请求）；不含请求体
+读取/Base64 解码、响应校验与序列化、难例落盘，网络传输与序列化需在客户端/
+网关侧另测）。完整字段见 Swagger 文档。
 
 ### 环境变量（前缀 `SUITCASE_`）
 
