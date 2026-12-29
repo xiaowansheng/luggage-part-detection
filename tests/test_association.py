@@ -100,10 +100,10 @@ class TestAssociationRules:
         assert far.suitcase_id == -1
 
     def test_non_part_classes_not_associated(self, catalog):
-        """行李框/背包不参与部件归属（V1.6 4.5）：包住箱体也固定 -1。
+        """行李框及 9 类整箱标签不参与部件归属（V1.6 4.5 / V1.7）：包住箱体也固定 -1。
 
         若按普通部件走包含裁决，托盘中心落在箱体内会被判给其内部箱体，
-        语义颠倒（托盘是容器不是箱体部件）。
+        语义颠倒（托盘是容器不是箱体部件）；整箱/包裹标签（含并入的 backpack）是整体描述而非部件。
         """
         from app.services.association import NON_PART_CLASS_NAMES
 
@@ -111,20 +111,28 @@ class TestAssociationRules:
         tray_id = catalog.by_name("luggage_tray").id
         backpack_id = catalog.by_name("backpack").id
         wheel_id = catalog.by_name("suitcase_wheel").id
+        label_ids = {c.id for c in catalog.classes if c.label_id is not None}
+        assert backpack_id == 6 and backpack_id in label_ids  # backpack 并入标签分类
         non_part = frozenset(
-            c.id for c in catalog.classes if c.name in NON_PART_CLASS_NAMES
+            c.id
+            for c in catalog.classes
+            if c.name in NON_PART_CLASS_NAMES or c.label_id is not None
         )
-        assert non_part == {tray_id, backpack_id}
+        assert non_part == {tray_id} | label_ids
 
         body = _det(body_id, 0.9, (20, 20, 80, 80))
         tray = _det(tray_id, 0.95, (0, 0, 100, 100))  # 托盘包住箱体
         backpack = _det(backpack_id, 0.85, (120, 120, 180, 180))  # 独立在箱体外
+        suitcase_label = _det(catalog.by_name("suitcase").id, 0.9, (15, 15, 85, 85))  # 与箱体重叠
         wheel = _det(wheel_id, 0.8, (40, 40, 60, 60))
-        assign_suitcase_ids([body, tray, backpack, wheel], body_id, non_part)
+        assign_suitcase_ids(
+            [body, tray, backpack, suitcase_label, wheel], body_id, non_part
+        )
 
         assert wheel.suitcase_id == 1  # 真部件正常归属
         assert tray.suitcase_id == -1
         assert backpack.suitcase_id == -1
+        assert suitcase_label.suitcase_id == -1
 
     def test_default_off_keeps_zero(self):
         """未启用关联时流水线不调用 assign，suitcase_id 保持 0：这里验证 RawDetection 的默认值。"""

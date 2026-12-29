@@ -82,13 +82,14 @@ class TestMockDetector:
     def test_contains_core_classes(self, mock_detector):
         """mock 固定布局必含三个核心部件类别：suitcase_body、suitcase_wheel、
         telescopic_handle——对应「一张行李箱照片至少应认出箱体、拉杆与轮子」的真实场景。
+        V1.7 合并后还应有既有 backpack（并入标签分类）与新标签示例 suitcase。
         """
         img = Image.open(__import__("io").BytesIO(make_suitcase_image()))
         detections, _ = mock_detector.detect(img)
         names = {mock_detector.catalog.names[d.class_id] for d in detections}
-        assert "suitcase_body" in names
-        assert "suitcase_wheel" in names
-        assert "telescopic_handle" in names
+        assert {"suitcase_body", "suitcase_wheel", "telescopic_handle"} <= names
+        assert {"backpack", "suitcase"} <= names
+        assert "soft_bag" not in names
 
 
 class TestNms:

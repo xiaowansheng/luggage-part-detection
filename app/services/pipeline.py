@@ -66,13 +66,16 @@ def run_inference(
     detections, infer_ms = detector.detect(loaded.image)
 
     # 部件-箱体几何关联（设计文档 V1.2 4.5：默认关闭，开启后 1~N / -1；
-    # V1.6 4.5：luggage_tray / backpack 是容器/独立物，不参与归属，固定 -1）
+    # V1.6 4.5：luggage_tray / backpack 是容器/独立物，不参与归属，固定 -1；
+    # V1.7：9 类整箱/包裹标签（label_id 非空，含复用的 backpack）同样不参与归属）
     if settings.associate:
         assign_suitcase_ids(
             detections,
             catalog.by_name("suitcase_body").id,
             non_part_class_ids=frozenset(
-                c.id for c in catalog.classes if c.name in NON_PART_CLASS_NAMES
+                c.id
+                for c in catalog.classes
+                if c.name in NON_PART_CLASS_NAMES or c.label_id is not None
             ),
         )
 

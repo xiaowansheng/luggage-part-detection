@@ -61,27 +61,32 @@ class TestBasicEndpoints:
         assert body["data"]["backend"] == "mock"
 
     def test_model_info(self, client):
-        """模型元信息：类别表 7 类的成员与顺序、first_batch 覆盖全集、两阶段职责分层（V1.3 4.4）。"""
+        """模型元信息：类别表 15 类（原 7 类含并入标签的 backpack + 新增 8 类）的成员与顺序、
+        first_batch 覆盖全集、两阶段职责分层（V1.3 4.4，标签类均为一阶段大目标）。"""
         r = client.get("/api/v1/model/info")
         assert r.status_code == 200
         info = r.json()["data"]
-        assert info["class_count"] == 7
+        assert info["class_count"] == 15
         names = [c["name"] for c in info["classes"]]
         assert names[0] == "suitcase_body" and "suitcase_wheel" in names
-        # V1.6 类别体系：V1.5 的 5 类 + 表尾追加的行李框、背包（软包）
+        # V1.7 类别体系：V1.6 的 7 类（id 6 backpack 直接并入标签）+ 表尾追加的 8 类整箱/包裹标签
         assert names == [
             "suitcase_body", "telescopic_handle", "fixed_handle", "suitcase_wheel", "luggage_tag",
             "luggage_tray", "backpack",
+            "suitcase", "duffel_tote", "cardboard_box", "wrapped_luggage",
+            "sack_plastic", "tube_cylinder", "oversized_special", "other_unknown",
         ]
         assert "zipper_pull" not in names and "strap" not in names
         first_batch = [c for c in info["classes"] if c["first_batch"]]
-        # 标注 / 训练 / 考核范围 = 类别集合本身（7 类）
+        # 标注 / 训练 / 考核范围 = 类别集合本身（15 类）
         assert {c["name"] for c in first_batch} == set(names)
-        # 两阶段职责分层（V1.3 4.4）：大目标 5 类走一阶段，小目标 2 类走二阶段
+        # 两阶段职责分层（V1.3 4.4）：大目标 13 类走一阶段，小目标 2 类走二阶段
         stages = {c["name"]: c["stage"] for c in info["classes"]}
         assert stages["suitcase_body"] == 1 and stages["fixed_handle"] == 1
         assert stages["luggage_tray"] == 1 and stages["backpack"] == 1
         assert stages["suitcase_wheel"] == 2 and stages["luggage_tag"] == 2
+        for label_name in names[7:]:
+            assert stages[label_name] == 1
 
     def test_openapi_docs_available(self, client):
         """Swagger 文档页可达：detect 接口的 requestBody 走 openapi_extra 描述，文档仍应正常渲染。"""

@@ -193,11 +193,11 @@ class TestLocalOnlyGuard:
 class TestEnvAndDataset:
     """环境快照与数据集读取：env 聚合依赖/类别/数据集信息，dataset 三端点含越界与后缀防护。"""
     def test_env(self, debug_client):
-        """环境快照字段齐全：backend=mock、7 类、数据集统计、依赖包与并发上限——页面信息栏的数据源。"""
+        """环境快照字段齐全：backend=mock、15 类、数据集统计、依赖包与并发上限——页面信息栏的数据源。"""
         client, _, _ = debug_client
         data = client.get("/api/v1/debug/env").json()["data"]
         assert data["server"]["backend"] == "mock"
-        assert len(data["classes"]) == 7
+        assert len(data["classes"]) == 15
         assert data["classes"][0]["name"] == "suitcase_body"
         assert data["dataset"]["flat_images"] == 1
         assert data["dataset"]["labeled"] == 1

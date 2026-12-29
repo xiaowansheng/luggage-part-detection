@@ -5,17 +5,24 @@
 
 - 核心模型：YOLO26n 目标检测（ultralytics >= 8.4 训练，ONNX Runtime 部署）
 - 服务框架：Python + FastAPI
-- 类别体系（V1.6）：7 类（箱体结构 4 类 + 附属物品 1 类 + 场景载体 1 类 + 其他行李 1 类）
-  ——`suitcase_body`、`telescopic_handle`、`fixed_handle`、`suitcase_wheel`、`luggage_tag`、
-  `luggage_tray`（行李框/托盘）、`backpack`（背包/软包）。标注与训练范围同为这 7 类
-  （`fixed_handle`、`luggage_tray`、`backpack` 暂不单独设指标线），
-  定义见 `configs/classes.yaml`
+- 类别体系（V1.7）：15 类，全部在 `configs/classes.yaml` 同一张表中，由同一目标检测模型训练与输出
+  （`nc=15`；按旧 7 类训练的权重必须重训）
+  - 部件/载体 6 类（`id` 0~5）：`suitcase_body`、`telescopic_handle`、`fixed_handle`、
+    `suitcase_wheel`、`luggage_tag`、`luggage_tray`（行李框/托盘）
+  - 整箱/包裹标签分类 9 类（`label_id` 0~8）：`suitcase`、`backpack`、`duffel_tote`、
+    `cardboard_box`、`wrapped_luggage`、`sack_plastic`、`tube_cylinder`、`oversized_special`、
+    `other_unknown`。其中既有 `id` 6 的 `backpack` 与新标签是同一类，直接合并复用
+    （`class_id` 6 / `label_id` 1，不重名不另建）；其余 8 类在表尾追加为 `id` 7~14。
+    检测结果直接输出其 `class_id`/`class_name`（与部件框可重叠），定义见
+    [docs/标签分类.md](docs/标签分类.md)
+  - 标注与训练范围同为这 15 类；`fixed_handle`、`luggage_tray` 及 9 类标签分类
+    暂不单独设指标线（观测项）
 
 ## 目录结构
 
 ```
 ├── configs/
-│   ├── classes.yaml          # 类别体系（权威类别 ID/名称/颜色/标注规则）
+│   ├── classes.yaml          # 统一类别体系（权威 ID/名称/颜色/标注规则，V1.7 共 15 类：6 部件/载体 + 9 整箱/包裹标签）
 │   └── train.yaml            # 训练与评估配置
 ├── datasets/
 │   ├── images/               # 原始图片（扁平放入，train.py 按批次自动划分）
@@ -32,6 +39,7 @@
 ├── app/                      # FastAPI 推理服务
 │   ├── main.py               # 应用入口（统一错误结构、request_id 中间件）
 │   ├── api/detect.py         # 单图（文件流/Base64）/ 批量（URL 列表）/ health / model info 路由
+│   ├── api/labels.py         # 标签分类体系路由（GET /api/v1/label-categories）
 │   ├── api/response.py       # 统一成功响应外壳 {code, message, data}（设计文档 7.1）
 │   ├── api/debug.py          # 调试台接口（环境探测、数据集、参数覆盖推理、训练/评估/导出任务）
 │   ├── static/debug.html     # 单文件调试页（无构建、无 CDN，随服务一起启动）
@@ -184,7 +192,8 @@ meta 中的 onnx 记录与旧评估报告——避免服务端继续加载与新
 | `POST /api/v1/detect/batch` | 批量任务（单次 ≤ 100 张），**仅接收图片 URL / 内网路径列表（JSON，不接收文件直传）**，返回 `job_id` |
 | `GET /api/v1/detect/batch/{job_id}` | 查询批量任务进度、summary 与逐图结果（含失败图片独立错误码） |
 | `GET /api/v1/health` | 健康检查 |
-| `GET /api/v1/model/info` | 模型版本、类别体系（含两阶段 stage 分层）、运行配置 |
+| `GET /api/v1/model/info` | 模型版本、统一类别体系（15 类：6 部件/载体 + 9 整箱/包裹标签，含两阶段 stage 分层）、运行配置 |
+| `GET /api/v1/label-categories` | 由 `classes.yaml` 派生的 9 类整箱/包裹标签视图：`class_id`（6 及 7~14）、`label_id`（0~8）、英文标签、中文名、视觉核心依据、典型正样本 |
 
 以下是本地调试图标（**非业务契约**，可用 `SUITCASE_DEBUG_PAGE_ENABLED=false` 整体关闭）：
 `/api/v1/debug/env`、`/dataset/images|image|label`、`/infer`、`/detectors/reload`、
@@ -216,8 +225,9 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
 | 429 | 并发批量任务达到上限 |
 
 `data.detections[]` 字段：`suitcase_id`（部件归属：0 = 未启用关联（默认）；
--1 = 无法判定，或 `luggage_tray` / `backpack` 等不参与关联的类别；1~N = 箱体编号）、
-`class_id` / `class_name`、`confidence`、`bbox = [x1, y1, x2, y2]`（原图像素坐标）。
+-1 = 无法判定，或 `luggage_tray` 及 9 类整箱/包裹标签（含 `backpack`）等不参与关联的类别；
+1~N = 箱体编号）、`class_id`（0~5 部件/载体；6 为并入标签的 `backpack`；7~14 为其余整箱·包裹标签）/ `class_name`、
+`confidence`、`bbox = [x1, y1, x2, y2]`（原图像素坐标）。
 `data` 层级另有 `inference_time_ms`（纯模型推理耗时：仅模型前向，不含预处理与
 后处理，ONNX/Ultralytics 后端口径一致）与 `total_time_ms`（服务端处理段耗时：
 校验、解码、预处理、推理、后处理、结果构建与可视化（如请求）；不含请求体
@@ -252,7 +262,7 @@ cp .env.example .env       # Windows cmd: copy .env.example .env
 | `SUITCASE_CROP_PAD_RATIO` | `0.15` | 两阶段裁剪时主体框外扩比例（V1.3 4.4：10%~20%） |
 | `SUITCASE_HARD_EXAMPLE_CAPTURE` | `true` | 难例触发捕获落盘（V1.2 5.5 一期） |
 | `SUITCASE_HARD_EXAMPLE_DIR` | `data/hard_examples` | 难例库目录 |
-| `SUITCASE_CLASSES_FILE` | `configs/classes.yaml` | 类别体系配置路径 |
+| `SUITCASE_CLASSES_FILE` | `configs/classes.yaml` | 统一类别体系配置路径（V1.7 共 15 类：6 部件/载体 + 9 整箱/包裹标签） |
 | `SUITCASE_MAX_UPLOAD_MB` | `20` | 单图大小上限 |
 | `SUITCASE_MAX_IMAGE_LONG_SIDE` | `6000` | 长边上限；超出按 `SUITCASE_DOWNSCALE_OVERSIZE` 压缩或拒绝 |
 | `SUITCASE_MAX_IMAGE_PIXELS` | `80000000` | 解码前像素总数上限（内存防护，超限直接 413；纯色 PNG 可用小体积声明巨大尺寸） |
@@ -278,19 +288,20 @@ cp .env.example .env       # Windows cmd: copy .env.example .env
 开启 `SUITCASE_ASSOCIATE=true` 后，检测结果按几何规则填充 `suitcase_id`：
 仅置信度 ≥ 0.5 的 `suitcase_body` 参与关联并按 x 从左到右编号 1~N；部件按
 中心点包含、交集 IoU、离散兜底三级规则归属；无法裁决输出 `-1`。
-`luggage_tray` 与 `backpack` 是容器/独立物，**不参与部件归属**（V1.6 4.5：
-即使托盘包住箱体也不会被判给箱体），固定输出 `-1`。关闭时恒为
-`0`（第一版默认语义），接口无破坏性变更。
+`luggage_tray` 是容器/独立物（V1.6 4.5：即使托盘包住箱体也不会被判给箱体），
+V1.7 并入的 9 类整箱/包裹标签（含直接合并复用的 `backpack`）同样是整体描述而非部件——
+它们都**不参与部件归属**，固定输出 `-1`。关闭时恒为 `0`（第一版默认语义），接口无破坏性变更。
 
 ## 两阶段裁剪检测（V1.3 4.4，默认关闭）
 
 开启 `SUITCASE_TWO_STAGE=true` 后，推理包装为两阶段模式（`two-stage(<backend>)`）：
 一阶段全图推理**只保留大目标**（`suitcase_body`、`telescopic_handle`、
-`fixed_handle`、`luggage_tray`、`backpack`——类别表中 `stage: 1` 的条目）；按
-`suitcase_body` 框外扩 `SUITCASE_CROP_PAD_RATIO`（10%~20%）裁剪放大后二阶段推理，
-**只保留小目标**（`suitcase_wheel`、`luggage_tag`——`stage: 2` 的条目），坐标按裁剪偏移逆映射回原图，
-合并后做同类 NMS 去重（跨裁剪重叠区域的重复检出）。行李框与背包虽属大目标，但**不作为
-裁剪源**（软包不带轮子/标签等小目标），避免生成无效裁剪区。两阶段类别集合不相交（职责解耦），
+`fixed_handle`、`luggage_tray` 及 V1.7 的 9 类整箱/包裹标签（含 `backpack`）——类别表中
+`stage: 1` 的 13 个条目）；按 `suitcase_body` 框外扩 `SUITCASE_CROP_PAD_RATIO`
+（10%~20%）裁剪放大后二阶段推理，**只保留小目标**（`suitcase_wheel`、`luggage_tag`——
+`stage: 2` 的条目），坐标按裁剪偏移逆映射回原图，合并后做同类 NMS 去重（跨裁剪重叠
+区域的重复检出）。行李框与整箱/包裹标签虽属大目标，但**不作为裁剪源**
+（它们不带轮子/标签等小目标），避免生成无效裁剪区。两阶段类别集合不相交（职责解耦），
 因此不会出现同一目标被两阶段重复检出。注意两阶段模式的端到端耗时随裁剪框数量线性
 增长（V1.3 7.2：P95 延迟目标为单阶段 1,280 分辨率基线）。
 
@@ -347,7 +358,9 @@ python -m pytest tests/ -q
 验证坐标/置信度/NMS、通道按 meta 类别表名称映射）、权重发现优先级与后端/
 权重后缀不匹配的可操作报错、两阶段裁剪检测（V1.3 4.4：职责解耦过滤、坐标逆映射、
 跨裁剪同类去重、mock 包装端到端）、部件-箱体关联规则（V1.2 4.5 各裁决分支、
-luggage_tray / backpack 不参与归属）、难例触发捕获与两级分桶落盘（窗口随
+luggage_tray / 9 类整箱标签（含合并复用的 backpack）不参与归属）、标签分类并入检测类别表
+（15 类口径、`classes.yaml` 校验与 `/label-categories` 查询、推理输出新标签类）、
+难例触发捕获与两级分桶落盘（窗口随
 推理阈值自适应）、批量引用拉取（白名单内本地路径/file://、越界与
 逃逸拒绝、大小超限、http 下载失败、SSRF 地址策略/重定向校验/IPv4-mapped
 防绕过、有界读取）、单图/批量请求体 Content-Length 预检与 chunked 有界读取、

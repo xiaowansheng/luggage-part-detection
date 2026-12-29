@@ -595,7 +595,7 @@ class MockDetector(BaseDetector):
                 ),
             )
 
-        # V1.6 类别体系 7 类，mock 输出与该表一致（不含历史储备类别）
+        # V1.7 类别体系 15 类（原 7 类含并入标签的 backpack + 8 类新增整箱/包裹标签）
         body_x1, body_y1 = jitter(0.25, 0.03), jitter(0.16, 0.03)
         body_x2, body_y2 = jitter(0.75, 0.03), jitter(0.84, 0.04)
         detections = [box(body_x1, body_y1, body_x2, body_y2, "suitcase_body")]
@@ -624,9 +624,14 @@ class MockDetector(BaseDetector):
         tray_x2, tray_y2 = jitter(0.87, 0.02), jitter(0.94, 0.03)
         detections.insert(0, box(tray_x1, tray_y1, tray_x2, tray_y2, "luggage_tray"))
 
-        # 背包（软包，V1.6）：落在托盘内右下角，与箱体并排
+        # 背包（V1.6 原有类别；V1.7 起同时是整箱/包裹标签 label_id 1）：落在托盘内
+        # 右下角，与箱体并排
         bx1, by1 = jitter(0.72, 0.02), jitter(0.58, 0.03)
         detections.append(box(bx1, by1, bx1 + 0.13, by1 + 0.27, "backpack"))
+
+        # 整箱/包裹标签分类（V1.7）：追加代表性整体框 suitcase（label_id 0 / id 7），
+        # 演示新标签经同一检测链路输出；放在既有随机序列之后，不扰动上方部件布局
+        detections.append(box(body_x1, body_y1, body_x2, body_y2, "suitcase"))
 
         elapsed = (time.perf_counter() - t0) * 1000.0
         return detections, round(max(elapsed, 0.05) + rng.random() * 1.5, 2)
@@ -659,11 +664,11 @@ def same_class_nms(
 class TwoStageDetector(BaseDetector):
     """两阶段裁剪检测（设计文档 V1.3 4.4：职责解耦，推荐方案）。
 
-    - 一阶段全图推理，仅保留大目标（stage 1：箱体、拉杆、固定提手、行李框、背包）；
-      小目标类别从一阶段输出中过滤。
+    - 一阶段全图推理，仅保留大目标（stage 1：箱体、拉杆、固定提手、行李框、背包，
+      以及 V1.7 新增的其他 8 类整箱/包裹标签）；小目标类别从一阶段输出中过滤。
     - 按 suitcase_body 框外扩 crop_pad_ratio（10%~20%）裁剪后二阶段推理，
       仅保留小目标（stage 2：行李箱轮子、行李标签），坐标按裁剪偏移逆映射回原图。
-      裁剪源只有 suitcase_body——行李框与背包不带小目标部件，不作为裁剪源。
+      裁剪源只有 suitcase_body——行李框、背包与整箱标签项不带小目标部件，不作为裁剪源。
     - 二阶段合并结果做同类 NMS 去重（跨裁剪重叠区域的重复检出）。
 
     两阶段类别集合不相交（职责解耦），因此不需要跨阶段全局 NMS 兜底。
@@ -683,7 +688,7 @@ class TwoStageDetector(BaseDetector):
         self._imgsz = inner.imgsz
         self._stage1_ids = frozenset(c.id for c in catalog.classes if c.stage == 1)  # 大目标：仅一阶段全图输出保留
         self._stage2_ids = frozenset(c.id for c in catalog.classes if c.stage == 2)  # 小目标：仅二阶段裁剪输出保留
-        self._body_id = catalog.by_name("suitcase_body").id  # 裁剪源只有箱体：行李框/背包不带小目标部件
+        self._body_id = catalog.by_name("suitcase_body").id  # 裁剪源只有箱体：其他大目标不带小目标部件
         logger.info(
             "TwoStageDetector 已启用（内层=%s，外扩比例=%.2f）",
             inner.backend, settings.crop_pad_ratio,

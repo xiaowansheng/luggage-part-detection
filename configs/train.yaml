@@ -66,7 +66,7 @@ train:
   # auto 的判据（engine/trainer.py::build_optimizer）：
   #   iterations = ceil(图片数 / max(batch, 64)) × epochs
   #   iterations > 10000 → SGD,  lr0=0.01,  momentum=0.9
-  #   否则              → AdamW, lr0=0.002×5/(4+nc), momentum=0.9（本项目 nc=7 → 0.000909）
+  #   否则              → AdamW, lr0=0.002×5/(4+nc), momentum=0.9（本项目 V1.7 起 nc=15 → 0.000526）
   # 临界点会随轮次漂移：6400 张 @100 轮、4267 张 @150 轮就翻档——
   # 同一份数据改 epochs 可能把优化器从 AdamW 换成 SGD（学习率差 11 倍）。
   # 要可复现、要横向对比，就显式写优化器名（SGD / AdamW / Adam / NAdam / RAdam ...）。
@@ -133,10 +133,11 @@ eval:
   conf: 0.001
   iou: 0.7
   split: test
-  # 分类别指标目标（V1.6：7 类类别集合；试验目标非验收承诺）
+  # 分类别指标目标（V1.7：15 类类别集合；试验目标非验收承诺）
   # 阈值口径沿用 V1.4 不擅自变动：重点类 0.85、小目标 0.75；
   # 未列入 key_classes / small_classes 的类别不设硬线、作为观测项：
-  #   fixed_handle（V1.5 起）、luggage_tray 与 backpack（V1.6 新增）
+  #   fixed_handle（V1.5 起）、luggage_tray（V1.6 新增）、
+  #   以及 9 类整箱/包裹标签（V1.7 并入，含合并复用的 backpack，先以观测项采集一轮实测数据）
   targets:
     map50: 0.85
     key_classes: [suitcase_body, telescopic_handle, suitcase_wheel]

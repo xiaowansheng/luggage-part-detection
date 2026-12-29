@@ -1,11 +1,13 @@
-# 行李箱部件类别体系（对应设计文档 V1.6 第 2 节）
+# 行李箱检测类别体系（对应设计文档 V1.7 第 2 节）
 # 约定：
 #   - id 必须从 0 开始连续编号，与模型输出、接口 class_id 一一对应；
-#   - name 同时是 YOLO TXT 标签与 COCO JSON category 的权威名称；
+#   - name 同时是 YOLO TXT 标签与 COCO JSON category 的权威名称，不得重复；
 #   - color 为 RGB，用于可视化着色；
 #   - stage 为两阶段检测的职责分层（设计文档 V1.3 4.4）：1 = 大目标（一阶段全图），
 #     2 = 小目标（二阶段按箱体裁剪放大）；类别体系变更需同步重训模型；
-#   - note 摘自标注手册裁决规则（设计文档 5.3），训练数据标注前必须先读。
+#   - note 摘自标注手册裁决规则（设计文档 5.3），训练数据标注前必须先读；
+#   - label_id / visual_basis / typical_samples 仅整箱/包裹级标签分类目标填写：
+#     label_id 从 0 起连续编号，/api/v1/label-categories 与 /model/info 均由此派生。
 #
 # V1.5 类别体系变更（相对 classes-v2，2026-10-21）：
 #   - 类别收窄为 5 类：suitcase_body / telescopic_handle / fixed_handle / wheel /
@@ -31,11 +33,26 @@
 #   - id 3 的 name 由 wheel 更名为 suitcase_wheel（中文名同步改为"行李箱轮子"）：
 #     行李托盘、周转筐、推车都有轮子，裸名 wheel 无法消歧；telescopic_handle /
 #     fixed_handle / luggage_tag 本身唯一，不加前缀。id 与标注文件不受影响。
+#
+# V1.7 类别体系变更（相对 classes-v4，2026-12-28）：
+#   - 9 类整箱/包裹级标签分类目标并入检测类别表（label_id 0~8）：
+#     suitcase、backpack、duffel_tote、cardboard_box、wrapped_luggage、sack_plastic、
+#     tube_cylinder、oversized_special、other_unknown；
+#   - 既有 id 6 backpack 与新标签 backpack 是同一类别，直接合并：id 6 不变、英文名保持
+#     backpack，补充 label_id 1 与标签元数据（group 改为标签分类），不另建重复条目；
+#     V1.6 中归入 backpack 的手提包/旅行袋等非双肩包软包，改由 duffel_tote（id 8）覆盖；
+#   - 其余 8 类新标签在表尾顺序追加（id 7~14）：suitcase（7）、duffel_tote（8）、
+#     cardboard_box（9）、wrapped_luggage（10）、sack_plastic（11）、tube_cylinder（12）、
+#     oversized_special（13）、other_unknown（14）；均为 stage 1 大目标、group=标签分类，
+#     与部件检测目标同表输出，检测框可与部件框重叠（如 suitcase 与 suitcase_body 同框）；
+#   - 9 类标签均为整件行李/包裹整体框，不参与部件-箱体关联（关联启用时固定 -1）；
+#   - nc 由 7 变 15：按 V1.6 训练的 7 类权重不得继续服务，必须重训并重新导出。
 
-version: suitcase-parts-classes-v4
+version: suitcase-parts-classes-v5
 
-# 标注范围、训练参与与考核范围同为下表 7 类（V1.6 起）；
-# fixed_handle 与 V1.6 新增的 luggage_tray / backpack 纳入考核但不单独设指标线，
+# 标注范围、训练参与与考核范围同为下表 15 类（原 7 类中 backpack 并入标签分类，
+# 表尾新增 8 类；整箱/包裹标签分类共 9 类，label_id 0~8）；
+# fixed_handle、luggage_tray 及 9 类整箱/包裹标签纳入考核但不单独设指标线，
 # 作为观测项，见 configs/train.yaml 的 eval.targets；
 # first_batch 字段保留以兼容既有接口（/model/info）与评估配置，恒为 true。
 
@@ -47,7 +64,7 @@ classes:
     color: [220, 53, 69]
     stage: 1
     first_batch: true
-    note: 行李箱整体外轮廓，允许框内包含被检测的其他部件。仅指有硬壳箱体（含拉杆/轮子的硬箱、布面但有硬质骨架与拉杆轮的拉杆箱）；双肩包、手提软包、旅行袋等无硬壳无拉杆轮的软质包体标 backpack。
+    note: 行李箱整体外轮廓，允许框内包含被检测的其他部件。仅指有硬壳箱体（含拉杆/轮子的硬箱、布面但有硬质骨架与拉杆轮的拉杆箱）；双肩包、手提包/旅行袋等无硬壳无拉杆轮的软质包体按整箱标签标 backpack / duffel_tote 等。
   - id: 1
     name: telescopic_handle
     cn_name: 伸缩拉杆
@@ -87,12 +104,103 @@ classes:
     color: [108, 117, 125]
     stage: 1
     first_batch: true
-    note: 用于放置行李的框/托盘（安检托盘、周转框、分拣筐等）的整体外轮廓，一个可见实例标一个框；边界按托盘/框自身轮廓标，不扩散到托盘内行李。托盘内的 suitcase_body / backpack 按各自轮廓单独标注，允许行李框完全包含它们、允许大面积重叠；空托盘同样标注（用于区分空盘与占用）；多个托盘并排或叠放时各自成框，不合并成一个框。
+    note: 用于放置行李的框/托盘（安检托盘、周转框、分拣筐等）的整体外轮廓，一个可见实例标一个框；边界按托盘/框自身轮廓标，不扩散到托盘内行李。托盘内的 suitcase_body / backpack / duffel_tote 等目标按各自轮廓单独标注，允许行李框完全包含它们、允许大面积重叠；空托盘同样标注（用于区分空盘与占用）；多个托盘并排或叠放时各自成框，不合并成一个框。
   - id: 6
     name: backpack
-    cn_name: 背包（软包）
-    group: 其他行李
+    cn_name: 背包/双肩包
+    group: 标签分类
     color: [111, 66, 193]
     stage: 1
     first_batch: true
-    note: 软质包体整体外轮廓；双肩包、旅行背包、手提软包、旅行袋统一标本类，不按款式细分。判定看有无硬壳与拉杆轮：带硬壳箱体或拉杆/轮子的拉杆箱标 suitcase_body，其余软包标本类。软包上的提手、肩带、织带作为包体一部分不单独标注（不标 fixed_handle）；软包通常不带箱体部件，不为其推断 telescopic_handle、suitcase_wheel、fixed_handle。软包可单独出现在行李托盘内，也可与箱体同框。
+    label_id: 1
+    visual_basis: 偏水滴/椭圆轮廓、双肩带或挂扣、顶部常有提环
+    typical_samples: [通勤双肩包, 登山包, 书包]
+    note: 背包/双肩包整体外轮廓，整箱/包裹级标签分类（label_id 1；V1.7 与既有 id 6 backpack 合并为同一类别，id 与英文名不变）。判定看有无硬壳与拉杆轮：带硬壳箱体或拉杆/轮子的拉杆箱标 suitcase_body，双肩包标本类；手提包/旅行袋等非双肩包软质包体标 duffel_tote。包上的提手、肩带、织带作为包体一部分不单独标注（不标 fixed_handle）；不为其推断 telescopic_handle、suitcase_wheel、fixed_handle。可单独出现在行李托盘内，也可与箱体同框；不参与部件-箱体关联。
+  - id: 7
+    name: suitcase
+    cn_name: 拉杆箱/行李箱
+    group: 标签分类
+    color: [0, 150, 136]
+    stage: 1
+    first_batch: true
+    label_id: 0
+    visual_basis: 规则箱体轮廓 + 轮座/伸缩拉杆（合并硬壳与软壳）
+    typical_samples: [PC箱, 铝镁箱, 牛津布登机箱]
+    note: 整件拉杆箱/行李箱的整体框（硬壳、软壳合并）；与 suitcase_body 及部件框可重叠、分别标注，不参与部件-箱体关联。
+  - id: 8
+    name: duffel_tote
+    cn_name: 手提包/旅行袋
+    group: 标签分类
+    color: [121, 85, 72]
+    stage: 1
+    first_batch: true
+    label_id: 2
+    visual_basis: 横向长条或扁平袋形、无刚性箱框、手提带/单肩带
+    typical_samples: [帆布旅行袋, 健身包, 托特包]
+    note: 整件手提包/旅行袋的整体框；与 suitcase_body、backpack 及部件框可重叠、分别标注，不参与部件-箱体关联。
+  - id: 9
+    name: cardboard_box
+    cn_name: 纸箱
+    group: 标签分类
+    color: [196, 148, 72]
+    stage: 1
+    first_batch: true
+    label_id: 3
+    visual_basis: 瓦楞纸/牛皮纸纹理、直边折角、常有封箱胶带或面单
+    typical_samples: [快递箱, 搬家纸箱, 彩盒]
+    note: 整件纸箱的整体框；不参与部件-箱体关联。
+  - id: 10
+    name: wrapped_luggage
+    cn_name: 塑封/缠膜行李
+    group: 标签分类
+    color: [0, 188, 212]
+    stage: 1
+    first_batch: true
+    label_id: 4
+    visual_basis: 表面覆盖拉伸膜/保护膜、高反光且原边缘被包裹弱化
+    typical_samples: [打包机缠膜后的箱子或袋子]
+    note: 整件塑封/缠膜行李的整体框；与原行李形态框可重叠、分别标注，不参与部件-箱体关联。
+  - id: 11
+    name: sack_plastic
+    cn_name: 编织袋/塑料袋
+    group: 标签分类
+    color: [156, 204, 101]
+    stage: 1
+    first_batch: true
+    label_id: 5
+    visual_basis: 完全无骨架、强褶皱、轮廓随重力摊开或鼓胀
+    typical_samples: [蛇皮袋, 大号购物袋, 捆扎衣物包]
+    note: 整件编织袋/塑料袋的整体框；不参与部件-箱体关联。
+  - id: 12
+    name: tube_cylinder
+    cn_name: 筒状/管状件
+    group: 标签分类
+    color: [63, 81, 181]
+    stage: 1
+    first_batch: true
+    label_id: 6
+    visual_basis: 长径比明显偏大、截面近似圆形、易滚动
+    typical_samples: [海报筒, 钓竿筒, 画筒, 卷毯]
+    note: 整件筒状/管状件的整体框；不参与部件-箱体关联。
+  - id: 13
+    name: oversized_special
+    cn_name: 异形/超规大件
+    group: 标签分类
+    color: [244, 67, 54]
+    stage: 1
+    first_batch: true
+    label_id: 7
+    visual_basis: 明显偏离常规包箱几何、结构组合复杂
+    typical_samples: [高尔夫球包, 滑雪板包, 乐器箱, 婴儿车, 宠物箱]
+    note: 整件异形/超规大件的整体框；明显偏离常规包箱几何、结构组合复杂；不参与部件-箱体关联。
+  - id: 14
+    name: other_unknown
+    cn_name: 其他/未知
+    group: 标签分类
+    color: [158, 158, 158]
+    stage: 1
+    first_batch: true
+    label_id: 8
+    visual_basis: 严重遮挡、残缺、无法归入上述 8 类
+    typical_samples: [仅露出一角、糊成团的兜底样本]
+    note: 兜底类别；仅在严重遮挡、残缺或确实无法归入前 8 类整箱/包裹标签时标注，不参与部件-箱体关联。

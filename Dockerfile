@@ -35,7 +35,7 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN python -m pip install --index-url "$PIP_INDEX_URL" -r requirements.txt
 
-# 应用代码与类别体系配置（configs/classes.yaml 是 7 类体系的权威来源）
+# 应用代码与类别体系配置（configs/classes.yaml 是 V1.7 15 类体系的权威来源）
 COPY app/ ./app/
 COPY configs/ ./configs/
 

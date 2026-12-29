@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from app.api.debug import page_router as debug_page_router
 from app.api.debug import router as debug_router
 from app.api.detect import router as detect_router
+from app.api.labels import router as labels_router
 from app.config import Settings
 from app.errors import ApiError
 from app.services.batch import BatchJobManager
@@ -26,6 +27,7 @@ from app.services.detector import create_detector
 from app.services.pipeline import run_inference, warmup_detector
 from app.utils.classes import load_class_catalog
 from app.utils.image import new_request_id
+from app.utils.label_categories import label_catalog_from_classes
 
 logger = logging.getLogger("suitcase")  # 应用统一日志命名空间（输出格式由 _setup_logging 配置在根 logger 上）
 
@@ -52,7 +54,7 @@ async def _batch_purge_loop(app_: FastAPI) -> None:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """装配应用：检测器与类别目录、批量任务管理器、调试台、请求追踪中间件与三个异常处理器。
+    """装配应用：检测器与类别目录（含标签分类视图）、批量任务管理器、调试台、请求追踪中间件与三个异常处理器。
 
     settings 缺省时从环境变量/.env 构建；启动期加载类别目录/模型权重失败会直接抛错
     （fail fast）。调试台路由按 settings.debug_page_enabled 决定是否注册。
@@ -61,6 +63,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _setup_logging(settings.log_level)
 
     catalog = load_class_catalog(settings.classes_file)
+    # 标签分类已并入统一类别表（V1.7）：由同一 catalog 派生只读视图供查询接口使用
+    label_catalog = label_catalog_from_classes(catalog)
     detector = create_detector(settings, catalog)
 
     @asynccontextmanager
@@ -102,6 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.catalog = catalog
+    app.state.label_catalog = label_catalog
     app.state.detector = detector
     # 全局推理信号量：限制同时推理的图片数，防并发大图解码/推理造成内存/显存峰值
     # （设计文档 V1.2 7.4，GPU 建议 1~2，可用 SUITCASE_INFERENCE_CONCURRENCY 配置）
@@ -113,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.include_router(detect_router)
+    app.include_router(labels_router)
 
     if settings.debug_page_enabled:
         app.include_router(debug_router)

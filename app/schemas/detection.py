@@ -12,7 +12,8 @@ class Detection(BaseModel):
         default=0,
         description=(
             "归属行李箱实例：0 = 未启用关联（默认，SUITCASE_ASSOCIATE=false）；"
-            "-1 = 无法判定归属，或 luggage_tray / backpack 等不参与关联的类别；"
+            "-1 = 无法判定归属，或 luggage_tray / backpack 等 9 类整箱/包裹标签"
+            "不参与关联的类别；"
             "1~N = 按 x 从左到右排序的第 N 个 suitcase_body 实例（设计文档 4.5）"
         ),
     )
@@ -135,8 +136,8 @@ class ModelInfoClass(BaseModel):
     id: int  # 权威类别 id：检测结果的 class_id 与之一致
     name: str  # 类别英文名（模型输出类别名映射用）
     cn_name: str  # 类别中文名（可视化标注用）
-    # V1.6 起类别集合即标注与训练范围，该字段恒为 true，保留以兼容既有调用方
-    first_batch: bool = Field(description="是否属标注/训练范围；V1.6 起恒为 true")
+    # V1.7 起 15 类类别集合即标注与训练范围，该字段恒为 true，保留以兼容既有调用方
+    first_batch: bool = Field(description="是否属标注/训练范围；V1.7 起恒为 true")
     stage: int = Field(
         description="两阶段职责分层（V1.3 4.4）：1 = 大目标（一阶段全图），2 = 小目标（二阶段裁剪放大）"
     )

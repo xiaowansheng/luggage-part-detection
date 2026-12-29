@@ -23,6 +23,8 @@ IOU_TIE_MARGIN = 0.05  # 规则 3：IoU 差值小于该裕度视为平局，改�
 
 # 不参与部件归属的类别（设计文档 V1.6 4.5：行李框与背包是容器/独立物，
 # 不参与关联编号——托盘包住箱体不等于托盘属于箱体）。关联启用时它们固定 -1。
+# V1.7 起 backpack 同时属于整箱/包裹标签（label_id 1），其余 8 类标签（id 7~14）
+# 在 pipeline 按类别表 label_id 判定，同样固定 -1；这里保留非标签部件/载体类清单。
 NON_PART_CLASS_NAMES = frozenset({"luggage_tray", "backpack"})
 
 
