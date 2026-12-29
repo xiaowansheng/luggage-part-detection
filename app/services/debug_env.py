@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from app.config import ROOT, Settings, resolve_path
+from app.config import ROOT, Settings, relative_to_root, resolve_path
 from app.utils.classes import ClassCatalog
 
 logger = logging.getLogger(__name__)
@@ -237,7 +237,7 @@ def list_models() -> list[dict]:
                 weights.append(
                     {
                         "name": f.name,
-                        "path": f.relative_to(ROOT).as_posix(),
+                        "path": relative_to_root(f),
                         "size_mb": round(f.stat().st_size / 1024 / 1024, 2),
                         "modified": _iso(f.stat().st_mtime),
                     }
@@ -249,7 +249,7 @@ def list_models() -> list[dict]:
         models.append(
             {
                 "version": meta.get("version") or version_dir.name,  # meta 缺 version 时退回目录名
-                "dir": version_dir.relative_to(ROOT).as_posix(),
+                "dir": relative_to_root(version_dir),
                 "created_at": meta.get("created_at"),
                 "base_weights": meta.get("base_weights"),
                 "variant": meta.get("variant"),

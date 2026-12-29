@@ -7,6 +7,10 @@ venv/
 .pytest_cache/
 .mypy_cache/
 
+# PyInstaller 打包产物（suitcase-api.spec 是打包配置本身，需要入库）
+build/
+dist/
+
 # 环境与日志
 .env
 *.log

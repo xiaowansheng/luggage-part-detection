@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app import errors
 from app.api.response import ok
-from app.config import ROOT
+from app.config import relative_to_root
 from app.schemas.debug import DebugTaskRequest
 from app.services import debug_env
 from app.services.debug_infer import DetectorOverrides, resolve_weights
@@ -213,9 +213,7 @@ async def env(request: Request):
             "model_version": detector.model_version,
             "device": detector.device_name,
             "imgsz": detector.imgsz,
-            "model_file": (
-                weights.resolve().relative_to(ROOT).as_posix() if weights else None
-            ),
+            "model_file": relative_to_root(weights) if weights else None,
         }
     )
     return ok(data)

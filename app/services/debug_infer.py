@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app import errors
-from app.config import ROOT, Settings
+from app.config import Settings, relative_to_root
 from app.services.detector import BaseDetector, create_detector, resolve_model_weights
 from app.services.pipeline import run_inference, warmup_detector
 from app.utils.classes import ClassCatalog
@@ -223,10 +223,5 @@ class DebugDetectorCache:
 
 
 def _relative(path: Path | None) -> str | None:
-    """仓库内路径显示为相对路径，便于直接复制到命令行。"""
-    if path is None:
-        return None
-    try:
-        return path.resolve().relative_to(ROOT).as_posix()
-    except ValueError:
-        return str(path)
+    """部署根目录内路径显示为相对路径，便于直接复制到命令行。"""
+    return None if path is None else relative_to_root(path)

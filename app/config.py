@@ -8,27 +8,65 @@
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# 仓库根目录：app/config.py 的上一级
-ROOT = Path(__file__).resolve().parent.parent
+# PyInstaller 冻结环境标记（suitcase-api.spec 打包后为 True）
+FROZEN = bool(getattr(sys, "frozen", False))
+
+# 部署根目录：源码运行 = 仓库根（app/config.py 的上一级）；冻结后 = 可执行文件所在目录。
+# 放 exe 同级的 models/、data/、.env 等运行期文件都以这里为基准，
+# debug 页展示相对路径（relative_to(ROOT)）也依赖这一语义。
+ROOT = (
+    Path(sys.executable).resolve().parent
+    if FROZEN
+    else Path(__file__).resolve().parent.parent
+)
+
+# 打包内置只读资源根目录：源码运行同 ROOT；PyInstaller 把 datas 解包到 sys._MEIPASS
+# （onedir 模式为 <exe目录>/_internal），configs/classes.yaml 等内置文件从这里兜底读取
+BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", ROOT))
 
 
 def resolve_path(p: str | Path) -> Path:
-    """相对路径优先按 CWD 解析，找不到时回退到仓库根目录。"""
+    """相对路径依次按 CWD → 部署根目录（ROOT）→ 打包内置资源（BUNDLE_ROOT）解析。
+
+    源码运行时 ROOT 与 BUNDLE_ROOT 都是仓库根，行为与旧实现一致；
+    冻结后 ROOT 为 exe 所在目录、BUNDLE_ROOT 为 sys._MEIPASS（_internal/），
+    这样 models/、data/ 落在可执行文件同级（可读写、可整体拷贝迁移），
+    而随包内置的 configs/ 从解包目录兜底读取。
+    """
     path = Path(p)
     # 绝对路径原样返回，不做任何解析
     if path.is_absolute():
         return path
-    # 先按 CWD 找：服务/测试可能从任意目录启动，CWD 下确实存在该文件时以它为准
+    # 1) 先按 CWD 找：服务/测试可能从任意目录启动，CWD 下确实存在该文件时以它为准
     cwd_path = Path.cwd() / path
     if cwd_path.exists():
         return cwd_path
-    # CWD 下没有则回退仓库根：保证任意目录启动都能找到 configs/、models/ 等仓库内资源
-    return ROOT / path
+    # 2) 部署根目录：已存在的 models/ 等资源优先于此；不存在的输出路径（首次写
+    #    data/ 下的难例库、批量任务状态）也落在部署根，不会写进只读的 _internal
+    root_path = ROOT / path
+    if root_path.exists():
+        return root_path
+    # 3) 打包内置资源：configs/classes.yaml 等只存在于 sys._MEIPASS，源码运行二者相同
+    if BUNDLE_ROOT != ROOT:
+        bundle_path = BUNDLE_ROOT / path
+        if bundle_path.exists():
+            return bundle_path
+    # 都不存在则回退部署根目录：源码运行即仓库根，保持旧行为
+    return root_path
+
+
+def relative_to_root(path: Path) -> str:
+    """展示用路径：位于部署根目录（ROOT）下时返回相对 POSIX 路径，否则原样返回字符串。"""
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
 
 
 class Settings(BaseSettings):

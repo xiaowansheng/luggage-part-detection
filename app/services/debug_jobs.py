@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app import errors
-from app.config import ROOT, Settings, resolve_path
+from app.config import FROZEN, ROOT, Settings, resolve_path
 from app.schemas.debug import DebugTaskRequest
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,17 @@ CLASSES_CONFIG = "configs/classes.yaml"  # 类别定义配置
 
 
 def build_command(req: DebugTaskRequest, python_executable: str | None = None) -> list[str]:
-    """把结构化参数翻译成命令行（仓库根为 cwd）。"""
+    """把结构化参数翻译成命令行（仓库根为 cwd）。
+
+    PyInstaller 打包版不含 scripts/ 与训练依赖（torch/ultralytics 已排除），
+    且 sys.executable 是服务自身而非 Python 解释器，因此直接拒绝而不是拉起
+    一个必然失败的子进程。
+    """
+    if FROZEN:
+        raise errors.bad_request(
+            f"打包版仅含推理服务，不包含训练/评估/导出脚本与训练依赖，无法启动 {req.kind} 任务；"
+            "请在源码环境使用该功能"
+        )
     python = python_executable or sys.executable  # 允许注入解释器（测试/venv 场景）
     cmd = [python, "-u"]  # -u：子进程不缓冲 stdout/stderr，日志实时可见
 

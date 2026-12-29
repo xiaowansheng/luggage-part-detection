@@ -1,0 +1,7 @@
+# 打包为独立可执行文件（PyInstaller，配置见仓库根目录 suitcase-api.spec）
+# 构建环境只需推理依赖 + PyInstaller：产物与 Docker 镜像同口径（CPU ONNX / mock），
+# 训练栈（torch / ultralytics）由 spec 的 excludes 显式排除，不会被带入。
+# 用法：python -m pip install -r requirements-build.txt
+#       python -m PyInstaller --noconfirm --clean suitcase-api.spec
+-r requirements.txt
+pyinstaller>=6.0

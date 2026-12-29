@@ -35,3 +35,9 @@ Dockerfile
 README.md
 requirements-dev.txt
 requirements-train.txt
+
+# PyInstaller 打包配置与产物（宿主机本地打 exe 用，不进生产镜像）
+suitcase-api.spec
+requirements-build.txt
+build
+dist

@@ -37,6 +37,7 @@
 │   ├── evaluate.py           # 独立测试集评估（整体+分类别指标，对照目标线）
 │   └── export_model.py       # 导出 ONNX 并自检（可选 one-to-many / end-to-end 双头）
 ├── app/                      # FastAPI 推理服务
+│   ├── __main__.py           # 命令行入口（python -m app / PyInstaller 可执行文件共用）
 │   ├── main.py               # 应用入口（统一错误结构、request_id 中间件）
 │   ├── api/detect.py         # 单图（文件流/Base64）/ 批量（URL 列表）/ health / model info 路由
 │   ├── api/labels.py         # 标签分类体系路由（GET /api/v1/label-categories）
@@ -416,6 +417,51 @@ docker compose down       # 加 -v 会连命名卷一起删（批量任务状态
 `/tmp` 挂 tmpfs）、`cap_drop: ALL`、`no-new-privileges`、json-file 日志轮转
 （单文件 10 MB × 3）。换模型：替换宿主机 `models/<版本>/` 文件后
 `docker compose restart`（检测器在启动时加载并预热，auto 后端按 mtime 取最新）。
+
+## 打包为可执行文件（PyInstaller）
+
+没有 Docker 的 Windows / 内网机器上，可用仓库根目录的 `suitcase-api.spec` 把推理服务
+打成免装 Python 的单目录可执行程序。打包口径与 Docker 镜像一致：**只含 CPU 推理**
+（`onnx` / `mock` 后端），`torch` / `ultralytics` 等训练栈由 spec 显式排除；
+`configs/classes.yaml`、`configs/train.yaml` 与 `app/static/debug.html` 作为内置资源随包分发。
+PyInstaller 不支持跨系统交叉编译，需在目标操作系统上构建（Windows 出 `.exe`）。
+
+```bash
+# 1. 安装打包依赖（推理依赖 + PyInstaller）
+python -m pip install -r requirements-build.txt
+
+# 2. 在仓库根目录构建（产物目录：dist/suitcase-api/）
+python -m PyInstaller --noconfirm --clean suitcase-api.spec
+```
+
+产物为 onedir 单目录（Windows 下入口是 `suitcase-api.exe`，Linux/macOS 为同名可执行文件）：
+
+```text
+dist/suitcase-api/
+├── suitcase-api.exe        # 可执行入口，等价于 python -m app
+└── _internal/              # Python 运行库、onnxruntime DLL 与内置资源（勿改名/删除）
+```
+
+运行时把 `.env`、`models/<版本>/weights/model.onnx`、`models/<版本>/meta.json`
+（以及可选的 `configs/` 覆盖文件）放到**可执行文件同级目录**，结构与仓库一致：
+
+```bash
+cd dist/suitcase-api
+./suitcase-api.exe --host 127.0.0.1 --port 8000
+# 源码环境等价入口：python -m app --host 127.0.0.1 --port 8000
+```
+
+- 默认仍绑 `127.0.0.1:8000`；`--host 0.0.0.0` 才对局域网开放。只接受 `--host` / `--port` /
+  `--log-level`，其余配置走 `SUITCASE_*` 环境变量；固定单 worker（同 Docker 约束）。
+- 冻结后运行期相对路径先看当前工作目录（已存在时优先），否则回退到**可执行文件所在目录**（部署根）：
+  `models/` 自动发现、`data/` 下的难例库与批量任务状态、`SUITCASE_*` 相对路径都按此解析
+  （显式绝对路径照常生效）；随包内置的 `configs/` 从 `_internal/` 兜底读取，exe 同级 `configs/`
+  同名文件可覆盖。无权重时回退 mock。
+- `.env` 仍按**当前工作目录**读取（与源码运行一致），建议在可执行文件所在目录启动。
+- 打包版不含 `scripts/` 与训练依赖：调试台的「训练 / 评估 / 导出」任务会被明确拒绝（400），
+  其余推理与数据集功能可用；生产环境同样设 `SUITCASE_DEBUG_PAGE_ENABLED=false`。
+- 未使用 `--onefile`：onnxruntime 原生 DLL 每次启动解压到临时目录会拖慢冷启动，且更易被杀软拦截；
+  分发时整体拷贝 `dist/suitcase-api/` 目录即可。
 
 ## 部署要点（对应设计文档第 8 节）
 
