@@ -187,6 +187,8 @@ meta 中的 onnx 记录与旧评估报告——避免服务端继续加载与新
 
 ## 接口
 
+完整接口文档（含全部字段、请求/响应示例、错误码与配置清单）见 [docs/API.md](docs/API.md)。
+
 | 接口 | 功能 |
 | --- | --- |
 | `POST /api/v1/detect` | 单图识别，同步返回；multipart 文件流或 JSON Base64 上传（V1.3 7.1）；`?visualize=true` 附带标注图 base64 |
