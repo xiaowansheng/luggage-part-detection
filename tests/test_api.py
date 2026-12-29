@@ -1,4 +1,4 @@
-"""API 集成测试：单图（文件流/Base64）/ 批量（URL 列表）/ health / model info / 错误码
+"""API 集成测试：单图（文件流/Base64/路径）/ 批量（URL 列表）/ health / model info / 错误码
 （设计文档 7.1、7.2，V1.3 传输方式与状态机）。"""
 from __future__ import annotations
 
@@ -339,6 +339,145 @@ class TestContentLengthGuard:
         with pytest.raises(ApiError) as e:
             asyncio.run(_read_image_body(_bare_request(headers, body), Settings()))
         assert e.value.status_code == 422  # 缺 file 字段（非传输层 400）
+
+
+class TestDetectPath:
+    """单图路径识别接口：JSON 传入图片路径 / URL，不传文件，复用批量接口的引用拉取与安全策略。"""
+
+    def test_absolute_local_path_inside_allowlist(self, monkeypatch, tmp_path):
+        """白名单内绝对路径：200 且响应结构与 /detect 一致（尺寸/检出/耗时/版本/request_id/可视化）。"""
+        imgs = tmp_path / "imgs"
+        refs = make_batch_images(imgs, n_good=1, with_bad=False)
+        c, _ = build_client(monkeypatch, batch_local_dir=str(imgs))
+        with c:
+            r = c.post(
+                "/api/v1/detect/path",
+                json={"image_path": refs[0]},
+                headers={"X-Request-ID": "req-path-001"},
+                params={"visualize": "true"},
+            )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["code"] == 0 and body["message"] == "success"
+        data = body["data"]
+        assert data["image_width"] == 320 and data["image_height"] == 240
+        assert data["model_version"]
+        assert data["inference_time_ms"] > 0
+        assert data["total_time_ms"] >= data["inference_time_ms"]
+        assert data["request_id"] == "req-path-001"
+        assert r.headers["X-Request-ID"] == "req-path-001"
+        assert data["detections"]
+        vis = data["visualization_base64"]
+        assert vis and base64.b64decode(vis)[:8] == b"\x89PNG\r\n\x1a\n"
+
+    def test_relative_path_and_file_url(self, monkeypatch, tmp_path):
+        """相对路径按白名单根目录解析，file:// URL 同权：两种引用均可识别。"""
+        imgs = tmp_path / "imgs"
+        make_batch_images(imgs, n_good=1, with_bad=False)
+        c, _ = build_client(monkeypatch, batch_local_dir=str(imgs))
+        with c:
+            r1 = c.post("/api/v1/detect/path", json={"image_path": "img000.jpg"})
+            r2 = c.post(
+                "/api/v1/detect/path",
+                json={"image_path": (imgs / "img000.jpg").as_uri()},
+            )
+        assert r1.status_code == 200 and r1.json()["code"] == 0
+        assert r2.status_code == 200 and r2.json()["code"] == 0
+
+    def test_outside_allowlist_rejected(self, monkeypatch, tmp_path):
+        """白名单目录外的真实图片 -> 400「不在允许目录」：不放开任意文件读取。"""
+        imgs = tmp_path / "imgs"
+        outside = tmp_path / "outside"
+        make_batch_images(imgs, n_good=1, with_bad=False)
+        refs = make_batch_images(outside, n_good=1, with_bad=False)
+        c, _ = build_client(monkeypatch, batch_local_dir=str(imgs))
+        with c:
+            r = c.post("/api/v1/detect/path", json={"image_path": refs[0]})
+        assert r.status_code == 400
+        assert r.json()["code"] == 400
+        assert "不在允许目录" in r.json()["message"]
+
+    def test_no_local_whitelist_rejected(self, monkeypatch, tmp_path):
+        """未配置本地白名单时本地路径一律拒绝 -> 400，不静默放行。"""
+        refs = make_batch_images(tmp_path, n_good=1, with_bad=False)
+        c, _ = build_client(monkeypatch, batch_local_dir="")
+        with c:
+            r = c.post("/api/v1/detect/path", json={"image_path": refs[0]})
+        assert r.status_code == 400
+        assert "白名单" in r.json()["message"]
+
+    def test_url_ssrf_blocked(self, client):
+        """http(s) URL 走批量同款 SSRF 策略：云元数据地址在连接前即被拒（400）。"""
+        r = client.post(
+            "/api/v1/detect/path",
+            json={"image_path": "http://169.254.169.254/latest/meta-data/"},
+        )
+        assert r.status_code == 400
+        assert "不允许" in r.json()["message"]
+
+    def test_missing_file_rejected(self, monkeypatch, tmp_path):
+        """白名单内但不存在的文件 -> 400。"""
+        imgs = tmp_path / "imgs"
+        imgs.mkdir()
+        c, _ = build_client(monkeypatch, batch_local_dir=str(imgs))
+        with c:
+            r = c.post("/api/v1/detect/path", json={"image_path": "nope.jpg"})
+        assert r.status_code == 400
+        assert "不存在" in r.json()["message"]
+
+    def test_corrupt_image_rejected(self, monkeypatch, tmp_path):
+        """文件可读取但内容损坏 -> 422（与 /detect 相同的图片解码失败语义）。"""
+        imgs = tmp_path / "imgs"
+        refs = make_batch_images(imgs, n_good=0, with_bad=True)
+        c, _ = build_client(monkeypatch, batch_local_dir=str(imgs))
+        with c:
+            r = c.post("/api/v1/detect/path", json={"image_path": refs[0]})
+        assert r.status_code == 422
+        assert r.json()["code"] == 422
+
+    def test_oversize_rejected(self, monkeypatch, tmp_path):
+        """图片超过单图大小上限 -> 413（与 /detect 共用 max_upload_mb）。"""
+        imgs = tmp_path / "imgs"
+        refs = make_batch_images(imgs, n_good=1, with_bad=False)
+        c, _ = build_client(
+            monkeypatch, batch_local_dir=str(imgs), max_upload_mb=0.001
+        )
+        with c:
+            r = c.post("/api/v1/detect/path", json={"image_path": refs[0]})
+        assert r.status_code == 413
+        assert r.json()["code"] == 413
+
+    def test_empty_path_rejected(self, monkeypatch, tmp_path):
+        """空白路径 -> 400（引用为空属业务错误，区别于缺少字段的 422）。"""
+        c, _ = build_client(monkeypatch, batch_local_dir=str(tmp_path))
+        with c:
+            r = c.post("/api/v1/detect/path", json={"image_path": "   "})
+        assert r.status_code == 400
+        assert "为空" in r.json()["message"]
+
+    def test_invalid_body_rejected(self, client):
+        """缺 image_path / 非字符串类型 -> 422（FastAPI 请求体校验）。"""
+        r1 = client.post("/api/v1/detect/path", json={})
+        r2 = client.post("/api/v1/detect/path", json={"image_path": 123})
+        r3 = client.post("/api/v1/detect/path", json={"image_path": None})
+        assert r1.status_code == 422
+        assert r2.status_code == 422
+        assert r3.status_code == 422
+
+    def test_available_with_debug_disabled(self, monkeypatch, tmp_path):
+        """调试台关闭后路径识别仍可用（属对外业务接口），/debug 为 404。"""
+        imgs = tmp_path / "imgs"
+        refs = make_batch_images(imgs, n_good=1, with_bad=False)
+        c, _ = build_client(
+            monkeypatch,
+            batch_local_dir=str(imgs),
+            debug_page_enabled="false",
+        )
+        with c:
+            assert c.get("/debug").status_code == 404
+            r = c.post("/api/v1/detect/path", json={"image_path": refs[0]})
+        assert r.status_code == 200
+        assert r.json()["code"] == 0
 
 
 class TestDetectBatch:

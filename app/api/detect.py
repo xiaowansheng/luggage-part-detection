@@ -2,6 +2,9 @@
 
 - 单图接口 ``POST /api/v1/detect``：支持二进制文件流（multipart/form-data）
   或 Base64（application/json）两种上传方式；
+- 路径识别接口 ``POST /api/v1/detect/path``：接收服务端可访问的图片路径 / URL
+  （JSON），同步返回识别结果，不传图片文件；引用拉取与安全策略复用它同一套
+  fetcher（http(s) 走 SSRF 校验，本地路径须在 SUITCASE_BATCH_LOCAL_DIR 白名单内）；
 - 批量接口 ``POST /api/v1/detect/batch``：仅接收图片的对象存储 URL / 内网
   共享路径列表（JSON），不接收文件直传（V1.3 7.1：避免 100 张 × 20 MB
   直传打崩网关与内存）；请求体大小受应用层兜底限制（默认 50 MB）。
@@ -28,10 +31,12 @@ from app.schemas.detection import (
     BatchSubmitRequest,
     DetectBase64Request,
     DetectData,
+    DetectPathRequest,
     HealthData,
     ModelInfoData,
 )
 from app.services.batch import BatchJobManager, check_batch_limit
+from app.services.fetcher import fetch_image
 from app.services.pipeline import run_inference
 
 router = APIRouter(prefix="/api/v1")
@@ -224,6 +229,40 @@ async def detect(
     settings = request.app.state.settings
     detector = _get_detector(request)
     image_bytes = await _read_image_body(request, settings)
+
+    # 推理为 CPU/GPU 密集型同步代码，放线程池避免阻塞事件循环；
+    # 全局信号量限制同时推理的图片数（设计文档 V1.2 7.4）
+    async with request.app.state.inference_limiter:
+        data = await asyncio.to_thread(
+            run_inference,
+            detector,
+            image_bytes,
+            request_id=getattr(request.state, "request_id", None),
+            visualize=visualize,
+        )
+    DetectData.model_validate(data)  # 输出前过一遍模型校验
+    return ok(data)
+
+
+@router.post(
+    "/detect/path",
+    summary="单图路径识别：接收图片路径 / URL（JSON），同步返回识别结果",
+)
+async def detect_by_path(
+    request: Request,
+    payload: DetectPathRequest,
+    visualize: bool = Query(False, description="是否返回检测标注图（base64 PNG）"),
+):
+    """单图路径识别：按图片引用拉取字节 → 全局信号量限流 → 线程池推理 → 输出过模型校验。
+
+    图片引用复用批量接口的拉取与安全策略（app/services/fetcher.py）：http(s) URL
+    走 SSRF 校验；本地路径须位于 SUITCASE_BATCH_LOCAL_DIR 白名单内（未配置时拒绝
+    本地路径）。错误码：400 引用为空/白名单外/文件不存在/下载失败、413 超过大小
+    上限、415 非 JPEG/PNG、422 图片解码失败。
+    """
+    settings = request.app.state.settings
+    detector = _get_detector(request)
+    _, image_bytes = await asyncio.to_thread(fetch_image, payload.image_path, settings)
 
     # 推理为 CPU/GPU 密集型同步代码，放线程池避免阻塞事件循环；
     # 全局信号量限制同时推理的图片数（设计文档 V1.2 7.4）

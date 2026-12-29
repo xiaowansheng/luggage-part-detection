@@ -65,6 +65,17 @@ class DetectBase64Request(BaseModel):
     )
 
 
+# 单图路径识别请求体：按服务端可访问的图片路径 / URL 引用图片，不传图片文件
+class DetectPathRequest(BaseModel):
+    """单图路径识别请求体；引用拉取与安全校验复用批量接口的 fetcher。"""
+    image_path: str = Field(
+        description=(
+            "图片路径：http(s) URL，或 SUITCASE_BATCH_LOCAL_DIR 白名单目录内的"
+            "本地路径（支持相对路径与 file:// URL）"
+        )
+    )
+
+
 # 批量提交请求体（设计文档 V1.3 7.1：批量接口仅接收图片 URL / 内网路径列表）
 class BatchSubmitRequest(BaseModel):
     """批量提交请求体；引用的可达性与白名单校验在 Worker 拉取阶段逐张判定。"""

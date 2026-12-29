@@ -190,6 +190,7 @@ meta 中的 onnx 记录与旧评估报告——避免服务端继续加载与新
 | 接口 | 功能 |
 | --- | --- |
 | `POST /api/v1/detect` | 单图识别，同步返回；multipart 文件流或 JSON Base64 上传（V1.3 7.1）；`?visualize=true` 附带标注图 base64 |
+| `POST /api/v1/detect/path` | 单图路径识别，同步返回；JSON 传入图片路径 / URL（不传图片文件），本地路径须在 `SUITCASE_BATCH_LOCAL_DIR` 白名单内（与批量接口共用拉取与 SSRF 策略）；`?visualize=true` 附带标注图 base64 |
 | `POST /api/v1/detect/batch` | 批量任务（单次 ≤ 100 张），**仅接收图片 URL / 内网路径列表（JSON，不接收文件直传）**，返回 `job_id` |
 | `GET /api/v1/detect/batch/{job_id}` | 查询批量任务进度、summary 与逐图结果（含失败图片独立错误码） |
 | `GET /api/v1/health` | 健康检查 |
@@ -209,6 +210,11 @@ curl -X POST "http://127.0.0.1:8000/api/v1/detect?visualize=true" \
 curl -X POST "http://127.0.0.1:8000/api/v1/detect" \
      -H "Content-Type: application/json" \
      -d '{"image_base64": "'$(base64 -w0 suitcase.jpg)'", "filename": "suitcase.jpg"}'
+
+# 单图：按路径 / URL 识别（不传图片文件；本地路径须在 SUITCASE_BATCH_LOCAL_DIR 白名单内）
+curl -X POST "http://127.0.0.1:8000/api/v1/detect/path?visualize=true" \
+     -H "Content-Type: application/json" \
+     -d '{"image_path": "datasets/images/batch01_img0001.jpg"}'
 
 # 批量：仅图片 URL / 内网路径列表（由 Worker 异步拉取解码，V1.3 7.1）
 curl -X POST "http://127.0.0.1:8000/api/v1/detect/batch" \
@@ -271,9 +277,9 @@ cp .env.example .env       # Windows cmd: copy .env.example .env
 | `SUITCASE_MIN_IMAGE_LONG_SIDE` | `1280` | 长边建议下限，仅告警不拒绝（设计文档 7.2） |
 | `SUITCASE_BATCH_MAX_IMAGES` | `100` | 单次批量上限 |
 | `SUITCASE_BATCH_MAX_REQUEST_MB` | `50` | 批量请求体上限（V1.3 7.2：网关兜底的应用层校验，防误用文件直传） |
-| `SUITCASE_BATCH_LOCAL_DIR` | 空 | 批量接口允许引用的本地目录白名单（V1.3 7.1）；空 = 禁止本地路径引用（防任意文件读取） |
+| `SUITCASE_BATCH_LOCAL_DIR` | 空 | 批量/路径识别接口允许引用的本地目录白名单（V1.3 7.1）；空 = 禁止本地路径引用（防任意文件读取） |
 | `SUITCASE_BATCH_FETCH_TIMEOUT_SECONDS` | `30` | Worker 拉取单张图片（http 引用）的超时 |
-| `SUITCASE_BATCH_URL_ALLOW_PRIVATE_IP` | `true` | 批量 http 引用允许环回/私网地址（内网对象存储用法）；链路本地/云元数据/组播/保留地址无论开关一律拒绝，重定向每跳同样检查；生产建议 `false` |
+| `SUITCASE_BATCH_URL_ALLOW_PRIVATE_IP` | `true` | 批量/路径识别接口 http 引用允许环回/私网地址（内网对象存储用法）；链路本地/云元数据/组播/保留地址无论开关一律拒绝，重定向每跳同样检查；生产建议 `false` |
 | `SUITCASE_BATCH_MAX_ACTIVE_JOBS` | `4` | 并发批量任务上限（超出 429） |
 | `SUITCASE_JOB_TTL_SECONDS` | `86400` | 批量任务结果保留时长（V1.2 7.4：24 小时） |
 | `SUITCASE_BATCH_STATE_DIR` | `data/batch_jobs` | 批量任务状态落盘目录（重启恢复用） |
