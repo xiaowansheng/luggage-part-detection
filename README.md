@@ -389,7 +389,9 @@ PARTIAL_SUCCESS、request_id 透传与任务审计关联、并发 429、状态�
   进程环境变量、优先级高于挂载的 `.env` 文件，确需开启用 compose
   `environment:` 覆盖；
 - onnxruntime 依赖的 `libgomp1` 已在镜像内安装；国内网络构建时换 pip 源：
-  `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`。
+  `docker compose build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`
+  后再 `docker compose up -d`（`docker compose up` 不接受 `--build-arg`）。也可先设
+  环境变量 `PIP_INDEX_URL` 再 `docker compose up -d --build`，`build.args` 会自动读取。
 
 ```bash
 # 1. 准备配置与模型
@@ -410,7 +412,9 @@ docker compose down       # 加 -v 会连命名卷一起删（批量任务状态
 `docker-compose.yml` 关键配置：`models/` 只读挂载、`data/` 用命名卷
 `suitcase-data` 持久化（批量任务状态与难例库）、`.env` 可选注入
 （compose >= 2.24，不存在则用镜像默认值，无权重时回退 mock）、健康检查走
-`/api/v1/health`。换模型：替换宿主机 `models/<版本>/` 文件后
+`/api/v1/health`。容器加固：根文件系统 `read_only`（应用唯一写入点 `/app/data`，
+`/tmp` 挂 tmpfs）、`cap_drop: ALL`、`no-new-privileges`、json-file 日志轮转
+（单文件 10 MB × 3）。换模型：替换宿主机 `models/<版本>/` 文件后
 `docker compose restart`（检测器在启动时加载并预热，auto 后端按 mtime 取最新）。
 
 ## 部署要点（对应设计文档第 8 节）

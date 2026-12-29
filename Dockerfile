@@ -15,7 +15,9 @@
 FROM python:3.12-slim
 
 # PYTHONUNBUFFERED：uvicorn 日志实时进 docker logs（不落盘，由 journald/日志收集承接）
+# PYTHONDONTWRITEBYTECODE：compose 以 read_only 根文件系统运行，不尝试写 __pycache__
 ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     SUITCASE_DEBUG_PAGE_ENABLED=false
