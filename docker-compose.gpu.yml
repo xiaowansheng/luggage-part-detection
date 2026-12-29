@@ -1,0 +1,42 @@
+# 行李箱部件识别服务 · GPU 编排覆盖层（可选，与 docker-compose.yml 叠加使用）
+#
+# 默认部署保持 CPU（只跑 docker-compose.yml）；需要 NVIDIA GPU 加速时叠加本文件：
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+# 国内网络换 pip 源（compose up 没有 --build-arg）：
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml build \
+#     --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+# 或先设置环境变量 PIP_INDEX_URL 再 up -d --build（build.args 会自动读取）。
+#
+# 前置条件：
+# - 宿主机 NVIDIA 驱动（支持 CUDA 12.8）+ NVIDIA Container Toolkit；
+#   Windows 需 Docker Desktop WSL2 后端并启用 GPU 支持（macOS 不支持 NVIDIA 容器 GPU）
+# - 验证 GPU 直通：docker run --rm --gpus all nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04 nvidia-smi
+# - .env 生产组合同主文件：SUITCASE_BACKEND=onnx、SUITCASE_BATCH_URL_ALLOW_PRIVATE_IP=false 等
+#
+# 其余配置（models/ 只读挂载、data 命名卷、read_only + tmpfs、cap_drop、日志轮转、
+# 健康检查）全部继承主文件 docker-compose.yml，无需重复定义。
+#
+# 注意：主文件 container_name 固定为 suitcase-api，CPU ↔ GPU 切换前先停掉原容器，避免命名冲突。
+
+services:
+  suitcase-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.gpu
+      args:
+        # 默认官方源；构建时用环境变量或 --build-arg 覆盖
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    # 独立镜像标签，避免覆盖 CPU 镜像 suitcase-api:latest
+    image: suitcase-api:gpu
+    environment:
+      # 显式请求 CUDA（优先级高于 .env 的 env_file）；CUDAExecutionProvider 不可用时
+      # 应用会告警并回退 CPU，实际执行设备以 /api/v1/model/info 的 device 字段为准
+      SUITCASE_DEVICE: cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

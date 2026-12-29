@@ -1,0 +1,83 @@
+# 行李箱部件识别服务 · GPU 生产镜像（NVIDIA CUDA + ONNX Runtime GPU）
+#
+# 可选部署：默认 Dockerfile 是 CPU 镜像，本文件不改变默认编排，需通过
+# docker-compose.gpu.yml 覆盖层启用（见该文件头用法）。
+#
+# 与 Dockerfile 保持同步的部分：只打包 app/ + configs/、非 root 运行、
+# 固定单 worker（--workers 1）、镜像层默认关闭调试台、HEALTHCHECK 走 /api/v1/health。
+#
+# 版本约束（ONNX Runtime CUDA EP 官方兼容矩阵）：
+#   onnxruntime-gpu 1.26.x 默认构建 = CUDA 12.8 + cuDNN 9.x，
+#   基础镜像固定 CUDA 12.8.1 + cuDNN 9 运行时（ubuntu24.04 系统自带 Python 3.12）。
+#   升级 CUDA / cuDNN / onnxruntime-gpu 任一项前，先核对
+#   https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements
+#
+# 宿主机前置：NVIDIA 驱动（支持 CUDA 12.8）+ NVIDIA Container Toolkit
+#   （Windows 需 Docker Desktop WSL2 后端并启用 GPU 支持）。验证 GPU 直通：
+#   docker run --rm --gpus all nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04 nvidia-smi
+#
+# 单独构建（不经过 compose）：
+#   docker build -f Dockerfile.gpu -t suitcase-api:gpu .
+#   国内网络换 pip 源：docker build -f Dockerfile.gpu --build-arg PIP_INDEX_URL=... -t suitcase-api:gpu .
+
+ARG CUDA_IMAGE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
+FROM ${CUDA_IMAGE}
+
+# pip 安装源：默认官方源，国内网络用 --build-arg 或环境变量换清华镜像
+ARG PIP_INDEX_URL=https://pypi.org/simple
+# GPU 版 ONNX Runtime 版本（默认对应 CUDA 12.8 + cuDNN 9 构建线，见文件头兼容矩阵）
+ARG ONNXRUNTIME_GPU_VERSION=1.26.0
+
+# PYTHONUNBUFFERED：uvicorn 日志实时进 docker logs
+# PYTHONDONTWRITEBYTECODE：compose 以 read_only 根文件系统运行，不尝试写 __pycache__
+# LD_LIBRARY_PATH：确保 CUDA 运行时库与 NVIDIA 驱动挂载库可被 onnxruntime 找到
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    SUITCASE_DEBUG_PAGE_ENABLED=false \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH \
+    LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64 \
+    LANG=C.UTF-8
+
+WORKDIR /app
+
+# Ubuntu 24.04 自带 Python 3.12：用独立 venv 规避 PEP 668（系统 pip 禁止直接装包）。
+# libgomp1 为 onnxruntime 依赖；zlib1g 为 cuDNN 9.x Linux 依赖；ca-certificates 供 HTTPS 拉取
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        python3 python3-venv libgomp1 zlib1g ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv "$VIRTUAL_ENV"
+
+# 先装依赖再拷代码：requirements 未变时命中 Docker 层缓存，代码改动不触发重装。
+# 剔除 requirements.txt 里的 CPU onnxruntime 行再装 onnxruntime-gpu：
+# 两个发行包提供同名 onnxruntime 模块，不可同时安装；其余依赖仍以 requirements.txt 为单一来源。
+COPY requirements.txt ./
+RUN grep -v '^onnxruntime' requirements.txt > /tmp/requirements-core.txt \
+    && pip install --index-url "$PIP_INDEX_URL" \
+        -r /tmp/requirements-core.txt "onnxruntime-gpu==${ONNXRUNTIME_GPU_VERSION}" \
+    && rm /tmp/requirements-core.txt
+
+# 应用代码与类别体系配置（configs/classes.yaml 是 V1.7 15 类体系的权威来源）
+COPY app/ ./app/
+COPY configs/ ./configs/
+
+# 运行期产物目录（难例库 data/hard_examples、批量任务状态 data/batch_jobs）：
+# 生产用卷挂载持久化，这里预建目录并交给非 root 运行用户
+RUN mkdir -p /app/data \
+    && useradd --system --create-home --shell /usr/sbin/nologin suitcase \
+    && chown -R suitcase:suitcase /app
+USER suitcase
+
+EXPOSE 8000
+
+# 健康检查走业务接口 /api/v1/health；start_period 放宽到 90s，覆盖模型加载 + 启动预热
+# （首次 CUDA 上下文/arena 初始化在慢机器上可能较耗时）
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD ["python", "-c", "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4); sys.exit(0 if r.status == 200 else 1)"]
+
+# 单 worker 硬约束：批量任务状态存进程内存，--workers N 会让提交与轮询命中不同进程
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

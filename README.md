@@ -377,7 +377,9 @@ PARTIAL_SUCCESS、request_id 透传与任务审计关联、并发 429、状态�
 ## Docker 部署（生产推荐）
 
 仓库根目录提供三件套：`Dockerfile`（CPU + ONNX 生产镜像）、`.dockerignore`、
-`docker-compose.yml`（单机单实例编排）。
+`docker-compose.yml`（单机单实例编排）。需要 NVIDIA GPU 加速时另可选
+`Dockerfile.gpu` + `docker-compose.gpu.yml` 覆盖层（见下文「GPU 部署（可选）」，
+默认 CPU 部署不变）。
 
 镜像设计约束（与下方「部署要点」一致）：
 
@@ -417,6 +419,36 @@ docker compose down       # 加 -v 会连命名卷一起删（批量任务状态
 `/tmp` 挂 tmpfs）、`cap_drop: ALL`、`no-new-privileges`、json-file 日志轮转
 （单文件 10 MB × 3）。换模型：替换宿主机 `models/<版本>/` 文件后
 `docker compose restart`（检测器在启动时加载并预热，auto 后端按 mtime 取最新）。
+
+### GPU 部署（可选）
+
+默认镜像是 CPU + ONNX Runtime；需要 NVIDIA GPU 加速时，叠加 `Dockerfile.gpu` +
+`docker-compose.gpu.yml` 覆盖层（不改动默认 CPU 编排）：
+
+```bash
+# 1. 宿主机验证 GPU 直通（需 NVIDIA 驱动 + NVIDIA Container Toolkit；
+#    Windows 需 Docker Desktop WSL2 后端 + GPU 支持，macOS 不支持）
+docker run --rm --gpus all nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04 nvidia-smi
+
+# 2. 构建并启动 GPU 编排（独立镜像标签 suitcase-api:gpu）
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+
+# 3. 验证实际执行设备：device 应为 cuda（回退 CPU 时如实上报 cpu）
+curl http://127.0.0.1:8000/api/v1/model/info
+```
+
+- GPU 镜像基于 `nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04`（CUDA 12.8 + cuDNN 9，
+  Ubuntu 24.04 自带 Python 3.12），用独立 venv 安装 `onnxruntime-gpu==1.26.0`
+  （ONNX Runtime 官方兼容矩阵中 1.26.x 对应 CUDA 12.8 + cuDNN 9）；其余设计
+  （只打包 `app/` + `configs/`、非 root、只读根文件系统、健康检查、单 worker）
+  与 CPU 镜像一致。
+- 覆盖层设置 `SUITCASE_DEVICE=cuda`（优先级高于 `.env`）并预留 NVIDIA GPU 设备
+  （`deploy.resources.reservations.devices`）；若 `CUDAExecutionProvider` 不可用，
+  应用会告警并回退 CPU，`/api/v1/model/info` 的 `device` 字段如实上报实际设备。
+- 宿主机驱动需支持 CUDA 12.8；`.env` 生产组合（`SUITCASE_BACKEND=onnx` 等）与
+  CPU 部署相同；国内 pip 源用法同 CPU（`build --build-arg PIP_INDEX_URL=...` 再 `up -d`）。
+- 切换 CPU / GPU 前先 `docker compose down`（`container_name` 固定为 `suitcase-api`）；
+  升级 CUDA / cuDNN / onnxruntime-gpu 时三者需版本配套，见 ONNX Runtime CUDA EP 兼容矩阵。
 
 ## 打包为可执行文件（PyInstaller）
 

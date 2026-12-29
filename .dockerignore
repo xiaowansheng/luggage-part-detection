@@ -30,7 +30,9 @@ docs
 
 # 部署与文档文件本身不需要进镜像
 docker-compose.yml
+docker-compose.gpu.yml
 Dockerfile
+Dockerfile.gpu
 .dockerignore
 README.md
 requirements-dev.txt
